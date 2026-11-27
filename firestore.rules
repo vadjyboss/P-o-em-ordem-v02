@@ -1,0 +1,1348 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['ownerId', 'bakeryName', 'seededDemo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'bakeryName', 'seededDemo', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.bakeryName is string
+        && data.bakeryName.size() >= 2
+        && data.bakeryName.size() <= 120
+        && data.seededDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'name', 'nif', 'contact', 'address',
+          'zone', 'route', 'notes', 'status', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'name', 'nif', 'contact', 'address',
+          'zone', 'route', 'notes', 'status', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string
+        && data.code.size() >= 2
+        && data.code.size() <= 32
+        && data.code.matches('^[A-Z0-9\\-_]+$')
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 120
+        && data.nif is string
+        && data.nif.size() <= 20
+        && (data.nif.size() == 0 || data.nif.matches('^[0-9]{9}$'))
+        && data.contact is string
+        && data.contact.size() >= 3
+        && data.contact.size() <= 60
+        && data.address is string
+        && data.address.size() >= 2
+        && data.address.size() <= 200
+        && data.zone is string
+        && data.zone.size() >= 2
+        && data.zone.size() <= 60
+        && data.route is string
+        && data.route.size() >= 2
+        && data.route.size() <= 60
+        && data.notes is string
+        && data.notes.size() <= 500
+        && data.status in ['ativo', 'inativo']
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'ownerId', 'internalCode', 'primaveraRef', 'name', 'category',
+          'unit', 'unitPrice', 'status', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'internalCode', 'primaveraRef', 'name', 'category',
+          'unit', 'unitPrice', 'status', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.internalCode is string
+        && data.internalCode.size() >= 2
+        && data.internalCode.size() <= 32
+        && data.internalCode.matches('^[A-Z0-9\\-_]+$')
+        && data.primaveraRef is string
+        && data.primaveraRef.size() >= 2
+        && data.primaveraRef.size() <= 40
+        && data.primaveraRef.matches('^[A-Za-z0-9\\-_.]+$')
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 120
+        && data.category in ['Pão Tradicional', 'Pão Especial', 'Pastelaria', 'Salgados', 'Bolos & Encomendas']
+        && data.unit in ['Unidade', 'Kg', 'Dúzia', 'Tabuleiro', 'Saco']
+        && data.unitPrice is number
+        && data.unitPrice > 0
+        && data.unitPrice <= 1000000
+        && data.status in ['ativo', 'inativo']
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'clientId', 'clientName', 'route', 'orderDate',
+          'status', 'hasDivergence', 'divergenceNote', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'clientId', 'clientName', 'route', 'orderDate',
+          'status', 'hasDivergence', 'divergenceNote', 'isTestData', 'createdAt', 'updatedAt',
+          'shift', 'notes', 'totalAmount', 'itemCount', 'clientCode', 'clientZone'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string
+        && data.code.size() >= 2
+        && data.code.size() <= 32
+        && data.code.matches('^[A-Z0-9\\-_]+$')
+        && data.clientId is string
+        && isValidId(data.clientId)
+        && data.clientName is string
+        && data.clientName.size() >= 2
+        && data.clientName.size() <= 120
+        && data.route is string
+        && data.route.size() >= 2
+        && data.route.size() <= 60
+        && data.orderDate is string
+        && data.orderDate.size() == 10
+        && data.orderDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.status in [
+          'rascunho', 'pendente', 'confirmada', 'em_preparacao',
+          'pronta_expedicao', 'em_distribuicao', 'entregue',
+          'entregue_com_divergencia', 'cancelada'
+        ]
+        && data.hasDivergence is bool
+        && data.divergenceNote is string
+        && data.divergenceNote.size() <= 250
+        && (!('shift' in data) || data.shift in ['manha', 'tarde'])
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('totalAmount' in data) || (data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000))
+        && (!('itemCount' in data) || (data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 500))
+        && (!('clientCode' in data) || (data.clientCode is string && data.clientCode.size() <= 32))
+        && (!('clientZone' in data) || (data.clientZone is string && data.clientZone.size() <= 60))
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'orderId', 'productId', 'productName', 'category', 'unit',
+          'orderedQty', 'producedQty', 'dispatchedQty', 'deliveredQty',
+          'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'orderId', 'productId', 'productName', 'category', 'unit',
+          'orderedQty', 'producedQty', 'dispatchedQty', 'deliveredQty',
+          'isTestData', 'createdAt', 'updatedAt',
+          'internalCode', 'primaveraRef', 'unitPrice', 'subtotal'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.orderId is string
+        && isValidId(data.orderId)
+        && data.productId is string
+        && isValidId(data.productId)
+        && data.productName is string
+        && data.productName.size() >= 2
+        && data.productName.size() <= 120
+        && data.category in ['Pão Tradicional', 'Pão Especial', 'Pastelaria', 'Salgados', 'Bolos & Encomendas']
+        && data.unit in ['Unidade', 'Kg', 'Dúzia', 'Tabuleiro', 'Saco']
+        && data.orderedQty is number
+        && data.orderedQty >= 0
+        && data.orderedQty <= 100000
+        && data.producedQty is number
+        && data.producedQty >= 0
+        && data.producedQty <= 100000
+        && data.dispatchedQty is number
+        && data.dispatchedQty >= 0
+        && data.dispatchedQty <= 100000
+        && data.deliveredQty is number
+        && data.deliveredQty >= 0
+        && data.deliveredQty <= 100000
+        && (!('internalCode' in data) || (data.internalCode is string && data.internalCode.size() <= 32))
+        && (!('primaveraRef' in data) || (data.primaveraRef is string && data.primaveraRef.size() <= 40))
+        && (!('unitPrice' in data) || (data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 1000000))
+        && (!('subtotal' in data) || (data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 100000000))
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isTerminalOrderStatus(status) {
+      return status in ['entregue', 'entregue_com_divergencia', 'cancelada'];
+    }
+
+    function isEditableOrderStatus(status) {
+      return status in ['rascunho', 'pendente'];
+    }
+
+    function isValidOrderStatusTransition(fromStatus, toStatus) {
+      return (fromStatus == toStatus)
+        || (fromStatus in ['rascunho', 'pendente'] && toStatus in ['confirmada', 'cancelada'])
+        || (fromStatus == 'confirmada' && toStatus in ['em_preparacao', 'cancelada'])
+        || (fromStatus == 'em_preparacao' && toStatus in ['pronta_expedicao', 'cancelada'])
+        || (fromStatus == 'pronta_expedicao' && toStatus in ['em_distribuicao', 'cancelada'])
+        || (fromStatus == 'em_distribuicao' && toStatus in ['entregue', 'entregue_com_divergencia']);
+    }
+
+    function isValidProductionSheet(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'productionDate', 'shift', 'routeScope',
+          'responsibleName', 'sourceOrderIds', 'sourceOrderCodes', 'sourceOrderCount',
+          'itemCount', 'recordedCount', 'totalOrderedQty', 'totalPlannedQty',
+          'totalProducedQty', 'status', 'hasDivergence', 'notes', 'lastUpdatedBy',
+          'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'productionDate', 'shift', 'routeScope',
+          'responsibleName', 'sourceOrderIds', 'sourceOrderCodes', 'sourceOrderCount',
+          'itemCount', 'recordedCount', 'totalOrderedQty', 'totalPlannedQty',
+          'totalProducedQty', 'status', 'hasDivergence', 'notes', 'lastUpdatedBy',
+          'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string
+        && data.code.size() >= 2
+        && data.code.size() <= 32
+        && data.code.matches('^[A-Z0-9\\-_]+$')
+        && data.productionDate is string
+        && data.productionDate.size() == 10
+        && data.productionDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.shift in ['manha', 'tarde']
+        && data.routeScope is string
+        && data.routeScope.size() >= 2
+        && data.routeScope.size() <= 60
+        && data.responsibleName is string
+        && data.responsibleName.size() >= 2
+        && data.responsibleName.size() <= 120
+        && data.sourceOrderIds is list
+        && data.sourceOrderIds.size() >= 1
+        && data.sourceOrderIds.size() <= 100
+        && data.sourceOrderIds[0] is string
+        && data.sourceOrderCodes is list
+        && data.sourceOrderCodes.size() >= 1
+        && data.sourceOrderCodes.size() <= 100
+        && data.sourceOrderCodes[0] is string
+        && data.sourceOrderCount is number
+        && data.sourceOrderCount >= 1
+        && data.sourceOrderCount <= 500
+        && data.itemCount is number
+        && data.itemCount >= 1
+        && data.itemCount <= 500
+        && data.recordedCount is number
+        && data.recordedCount >= 0
+        && data.recordedCount <= data.itemCount
+        && data.totalOrderedQty is number
+        && data.totalOrderedQty >= 0
+        && data.totalOrderedQty <= 10000000
+        && data.totalPlannedQty is number
+        && data.totalPlannedQty >= 0
+        && data.totalPlannedQty <= 10000000
+        && data.totalProducedQty is number
+        && data.totalProducedQty >= 0
+        && data.totalProducedQty <= 10000000
+        && data.status in ['por_iniciar', 'em_producao', 'concluida', 'com_divergencia']
+        && data.hasDivergence is bool
+        && data.notes is string
+        && data.notes.size() <= 500
+        && data.lastUpdatedBy is string
+        && data.lastUpdatedBy.size() <= 120
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductionItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'sheetId', 'productId', 'internalCode', 'primaveraRef',
+          'productName', 'category', 'unit', 'orderCount', 'sourceOrderIds',
+          'orderedQty', 'plannedQty', 'producedQty', 'differenceQty',
+          'isRecorded', 'recordedBy', 'recordedAt', 'itemNotes', 'isTestData',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sheetId', 'productId', 'internalCode', 'primaveraRef',
+          'productName', 'category', 'unit', 'orderCount', 'sourceOrderIds',
+          'orderedQty', 'plannedQty', 'producedQty', 'differenceQty',
+          'isRecorded', 'recordedBy', 'recordedAt', 'itemNotes', 'isTestData',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.sheetId is string
+        && isValidId(data.sheetId)
+        && data.productId is string
+        && isValidId(data.productId)
+        && data.internalCode is string
+        && data.internalCode.size() <= 32
+        && data.primaveraRef is string
+        && data.primaveraRef.size() <= 40
+        && data.productName is string
+        && data.productName.size() >= 2
+        && data.productName.size() <= 120
+        && data.category in ['Pão Tradicional', 'Pão Especial', 'Pastelaria', 'Salgados', 'Bolos & Encomendas']
+        && data.unit in ['Unidade', 'Kg', 'Dúzia', 'Tabuleiro', 'Saco']
+        && data.orderCount is number
+        && data.orderCount >= 1
+        && data.orderCount <= 500
+        && data.sourceOrderIds is list
+        && data.sourceOrderIds.size() >= 1
+        && data.sourceOrderIds.size() <= 100
+        && data.sourceOrderIds[0] is string
+        && data.orderedQty is number
+        && data.orderedQty >= 0
+        && data.orderedQty <= 100000
+        && data.plannedQty is number
+        && data.plannedQty >= 0
+        && data.plannedQty <= 100000
+        && data.producedQty is number
+        && data.producedQty >= 0
+        && data.producedQty <= 100000
+        && data.differenceQty is number
+        && data.differenceQty >= -100000
+        && data.differenceQty <= 100000
+        && data.isRecorded is bool
+        && data.recordedBy is string
+        && data.recordedBy.size() <= 120
+        && data.recordedAt is string
+        && data.recordedAt.size() <= 40
+        && data.itemNotes is string
+        && data.itemNotes.size() <= 250
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isTerminalProductionStatus(status) {
+      return status in ['concluida', 'com_divergencia'];
+    }
+
+    function isValidProductionStatusTransition(fromStatus, toStatus) {
+      return (fromStatus == toStatus)
+        || (fromStatus == 'por_iniciar' && toStatus in ['em_producao', 'concluida', 'com_divergencia'])
+        || (fromStatus == 'em_producao' && toStatus in ['concluida', 'com_divergencia']);
+    }
+
+    function isValidDeliveryNote(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'orderId', 'orderCode', 'productionSheetId', 'productionSheetCode',
+          'clientId', 'clientCode', 'clientName', 'clientNif', 'clientAddress', 'clientZone',
+          'route', 'orderDate', 'shift', 'issuedAtIso', 'preparedBy', 'issuedBy',
+          'status', 'dispatchKind', 'hasDivergence', 'overLimitAuthorized', 'overLimitJustification',
+          'divergenceSummary', 'itemCount', 'totalOrderedQty', 'totalProducedQty', 'totalDispatchedQty',
+          'notes', 'rectifiesNoteId', 'rectifiesNoteCode',
+          'cancelledBy', 'cancelledAtIso', 'cancellationReason', 'auditTrail',
+          'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'orderId', 'orderCode', 'productionSheetId', 'productionSheetCode',
+          'clientId', 'clientCode', 'clientName', 'clientNif', 'clientAddress', 'clientZone',
+          'route', 'orderDate', 'shift', 'issuedAtIso', 'preparedBy', 'issuedBy',
+          'status', 'dispatchKind', 'hasDivergence', 'overLimitAuthorized', 'overLimitJustification',
+          'divergenceSummary', 'itemCount', 'totalOrderedQty', 'totalProducedQty', 'totalDispatchedQty',
+          'notes', 'rectifiesNoteId', 'rectifiesNoteCode',
+          'cancelledBy', 'cancelledAtIso', 'cancellationReason', 'auditTrail',
+          'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string
+        && data.code.size() >= 2
+        && data.code.size() <= 32
+        && data.code.matches('^[A-Z0-9\\-_]+$')
+        && data.orderId is string
+        && isValidId(data.orderId)
+        && data.orderCode is string
+        && data.orderCode.size() >= 2
+        && data.orderCode.size() <= 32
+        && data.productionSheetId is string
+        && data.productionSheetId.size() <= 128
+        && (data.productionSheetId.size() == 0 || isValidId(data.productionSheetId))
+        && data.productionSheetCode is string
+        && data.productionSheetCode.size() <= 32
+        && data.clientId is string
+        && isValidId(data.clientId)
+        && data.clientCode is string
+        && data.clientCode.size() <= 32
+        && data.clientName is string
+        && data.clientName.size() >= 2
+        && data.clientName.size() <= 120
+        && data.clientNif is string
+        && data.clientNif.size() <= 20
+        && data.clientAddress is string
+        && data.clientAddress.size() <= 200
+        && data.clientZone is string
+        && data.clientZone.size() <= 60
+        && data.route is string
+        && data.route.size() >= 2
+        && data.route.size() <= 60
+        && data.orderDate is string
+        && data.orderDate.size() == 10
+        && data.orderDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.shift in ['manha', 'tarde']
+        && data.issuedAtIso is string
+        && data.issuedAtIso.size() >= 10
+        && data.issuedAtIso.size() <= 40
+        && data.preparedBy is string
+        && data.preparedBy.size() >= 2
+        && data.preparedBy.size() <= 120
+        && data.issuedBy is string
+        && data.issuedBy.size() >= 2
+        && data.issuedBy.size() <= 120
+        && data.status in ['emitida', 'anulada', 'retificada']
+        && data.dispatchKind in ['total', 'parcial']
+        && data.hasDivergence is bool
+        && data.overLimitAuthorized is bool
+        && data.overLimitJustification is string
+        && data.overLimitJustification.size() <= 300
+        && (!data.overLimitAuthorized || data.overLimitJustification.size() >= 5)
+        && data.divergenceSummary is string
+        && data.divergenceSummary.size() <= 300
+        && data.itemCount is number
+        && data.itemCount >= 1
+        && data.itemCount <= 500
+        && data.totalOrderedQty is number
+        && data.totalOrderedQty >= 0
+        && data.totalOrderedQty <= 10000000
+        && data.totalProducedQty is number
+        && data.totalProducedQty >= 0
+        && data.totalProducedQty <= 10000000
+        && data.totalDispatchedQty is number
+        && data.totalDispatchedQty > 0
+        && data.totalDispatchedQty <= 10000000
+        && data.notes is string
+        && data.notes.size() <= 500
+        && data.rectifiesNoteId is string
+        && data.rectifiesNoteId.size() <= 128
+        && data.rectifiesNoteCode is string
+        && data.rectifiesNoteCode.size() <= 32
+        && data.cancelledBy is string
+        && data.cancelledBy.size() <= 120
+        && data.cancelledAtIso is string
+        && data.cancelledAtIso.size() <= 40
+        && data.cancellationReason is string
+        && data.cancellationReason.size() <= 300
+        && data.auditTrail is list
+        && data.auditTrail.size() >= 1
+        && data.auditTrail.size() <= 20
+        && data.auditTrail[0] is string
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryNoteItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'noteId', 'orderId', 'orderItemId', 'productId',
+          'internalCode', 'primaveraRef', 'productName', 'category', 'unit',
+          'orderedQty', 'producedQty', 'previouslyDispatchedQty', 'availableQty',
+          'dispatchedQty', 'differenceFromOrdered', 'differenceFromProduced',
+          'overLimitAuthorized', 'itemNotes', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'noteId', 'orderId', 'orderItemId', 'productId',
+          'internalCode', 'primaveraRef', 'productName', 'category', 'unit',
+          'orderedQty', 'producedQty', 'previouslyDispatchedQty', 'availableQty',
+          'dispatchedQty', 'differenceFromOrdered', 'differenceFromProduced',
+          'overLimitAuthorized', 'itemNotes', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.noteId is string
+        && isValidId(data.noteId)
+        && data.orderId is string
+        && isValidId(data.orderId)
+        && data.orderItemId is string
+        && data.orderItemId.size() <= 128
+        && data.productId is string
+        && isValidId(data.productId)
+        && data.internalCode is string
+        && data.internalCode.size() <= 32
+        && data.primaveraRef is string
+        && data.primaveraRef.size() <= 40
+        && data.productName is string
+        && data.productName.size() >= 2
+        && data.productName.size() <= 120
+        && data.category in ['Pão Tradicional', 'Pão Especial', 'Pastelaria', 'Salgados', 'Bolos & Encomendas']
+        && data.unit in ['Unidade', 'Kg', 'Dúzia', 'Tabuleiro', 'Saco']
+        && data.orderedQty is number
+        && data.orderedQty >= 0
+        && data.orderedQty <= 100000
+        && data.producedQty is number
+        && data.producedQty >= 0
+        && data.producedQty <= 100000
+        && data.previouslyDispatchedQty is number
+        && data.previouslyDispatchedQty >= 0
+        && data.previouslyDispatchedQty <= 100000
+        && data.availableQty is number
+        && data.availableQty >= 0
+        && data.availableQty <= 100000
+        && data.dispatchedQty is number
+        && data.dispatchedQty > 0
+        && data.dispatchedQty <= 100000
+        && data.differenceFromOrdered is number
+        && data.differenceFromOrdered >= -100000
+        && data.differenceFromOrdered <= 100000
+        && data.differenceFromProduced is number
+        && data.differenceFromProduced >= -100000
+        && data.differenceFromProduced <= 100000
+        && data.overLimitAuthorized is bool
+        && (data.dispatchedQty <= data.availableQty || data.overLimitAuthorized == true)
+        && data.itemNotes is string
+        && data.itemNotes.size() <= 250
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDelivery(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'deliveryNoteId', 'deliveryNoteCode', 'orderId', 'orderCode',
+          'clientId', 'clientCode', 'clientName', 'clientContact', 'clientAddress', 'clientZone',
+          'route', 'orderDate', 'shift', 'distributorId', 'distributorName', 'status',
+          'departedAt', 'deliveredAt', 'receivedBy', 'notes', 'hasDivergence', 'divergenceSummary',
+          'overLimitAuthorized', 'overLimitJustification', 'interruptionReason',
+          'itemCount', 'totalDispatchedQty', 'totalDeliveredQty', 'totalPendingQty',
+          'correctionCount', 'lastCorrectedBy', 'lastCorrectedAt', 'lastCorrectionReason',
+          'auditTrail', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'deliveryNoteId', 'deliveryNoteCode', 'orderId', 'orderCode',
+          'clientId', 'clientCode', 'clientName', 'clientContact', 'clientAddress', 'clientZone',
+          'route', 'orderDate', 'shift', 'distributorId', 'distributorName', 'status',
+          'departedAt', 'deliveredAt', 'receivedBy', 'notes', 'hasDivergence', 'divergenceSummary',
+          'overLimitAuthorized', 'overLimitJustification', 'interruptionReason',
+          'itemCount', 'totalDispatchedQty', 'totalDeliveredQty', 'totalPendingQty',
+          'correctionCount', 'lastCorrectedBy', 'lastCorrectedAt', 'lastCorrectionReason',
+          'auditTrail', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string
+        && data.code.size() >= 2
+        && data.code.size() <= 32
+        && data.code.matches('^[A-Z0-9\\-_]+$')
+        && data.deliveryNoteId is string
+        && isValidId(data.deliveryNoteId)
+        && data.deliveryNoteCode is string
+        && data.deliveryNoteCode.size() >= 2
+        && data.deliveryNoteCode.size() <= 32
+        && data.orderId is string
+        && isValidId(data.orderId)
+        && data.orderCode is string
+        && data.orderCode.size() >= 2
+        && data.orderCode.size() <= 32
+        && data.clientId is string
+        && isValidId(data.clientId)
+        && data.clientCode is string
+        && data.clientCode.size() <= 32
+        && data.clientName is string
+        && data.clientName.size() >= 2
+        && data.clientName.size() <= 120
+        && data.clientContact is string
+        && data.clientContact.size() <= 60
+        && data.clientAddress is string
+        && data.clientAddress.size() <= 200
+        && data.clientZone is string
+        && data.clientZone.size() <= 60
+        && data.route is string
+        && data.route.size() >= 2
+        && data.route.size() <= 60
+        && data.orderDate is string
+        && data.orderDate.size() == 10
+        && data.orderDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.shift in ['manha', 'tarde']
+        && data.distributorId is string
+        && isValidId(data.distributorId)
+        && data.distributorName is string
+        && data.distributorName.size() >= 2
+        && data.distributorName.size() <= 120
+        && data.status in [
+          'preparacao', 'em_distribuicao', 'entrega_parcial',
+          'entregue', 'entregue_com_divergencia', 'distribuicao_interrompida'
+        ]
+        && data.departedAt is string
+        && data.departedAt.size() <= 40
+        && data.deliveredAt is string
+        && data.deliveredAt.size() <= 40
+        && data.receivedBy is string
+        && data.receivedBy.size() <= 120
+        && data.notes is string
+        && data.notes.size() <= 500
+        && data.hasDivergence is bool
+        && data.divergenceSummary is string
+        && data.divergenceSummary.size() <= 300
+        && data.overLimitAuthorized is bool
+        && data.overLimitJustification is string
+        && data.overLimitJustification.size() <= 300
+        && (!data.overLimitAuthorized || data.overLimitJustification.size() >= 5)
+        && data.interruptionReason is string
+        && data.interruptionReason.size() <= 300
+        && data.itemCount is number
+        && data.itemCount >= 1
+        && data.itemCount <= 500
+        && data.totalDispatchedQty is number
+        && data.totalDispatchedQty > 0
+        && data.totalDispatchedQty <= 10000000
+        && data.totalDeliveredQty is number
+        && data.totalDeliveredQty >= 0
+        && data.totalDeliveredQty <= 10000000
+        && (data.totalDeliveredQty <= data.totalDispatchedQty || data.overLimitAuthorized == true)
+        && data.totalPendingQty is number
+        && data.totalPendingQty >= 0
+        && data.totalPendingQty <= 10000000
+        && data.correctionCount is number
+        && data.correctionCount >= 0
+        && data.correctionCount <= 100
+        && data.lastCorrectedBy is string
+        && data.lastCorrectedBy.size() <= 120
+        && data.lastCorrectedAt is string
+        && data.lastCorrectedAt.size() <= 40
+        && data.lastCorrectionReason is string
+        && data.lastCorrectionReason.size() <= 300
+        && data.auditTrail is list
+        && data.auditTrail.size() >= 1
+        && data.auditTrail.size() <= 30
+        && data.auditTrail[0] is string
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'deliveryId', 'deliveryNoteId', 'deliveryNoteItemId',
+          'orderId', 'productId', 'internalCode', 'primaveraRef', 'productName',
+          'category', 'unit', 'dispatchedQty', 'deliveredQty', 'pendingQty',
+          'isRecorded', 'divergenceReason', 'divergenceNotes', 'overLimitAuthorized',
+          'correctedBy', 'correctedAt', 'correctionReason', 'isTestData',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deliveryId', 'deliveryNoteId', 'deliveryNoteItemId',
+          'orderId', 'productId', 'internalCode', 'primaveraRef', 'productName',
+          'category', 'unit', 'dispatchedQty', 'deliveredQty', 'pendingQty',
+          'isRecorded', 'divergenceReason', 'divergenceNotes', 'overLimitAuthorized',
+          'correctedBy', 'correctedAt', 'correctionReason', 'isTestData',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.deliveryId is string
+        && isValidId(data.deliveryId)
+        && data.deliveryNoteId is string
+        && isValidId(data.deliveryNoteId)
+        && data.deliveryNoteItemId is string
+        && data.deliveryNoteItemId.size() <= 128
+        && data.orderId is string
+        && isValidId(data.orderId)
+        && data.productId is string
+        && isValidId(data.productId)
+        && data.internalCode is string
+        && data.internalCode.size() <= 32
+        && data.primaveraRef is string
+        && data.primaveraRef.size() <= 40
+        && data.productName is string
+        && data.productName.size() >= 2
+        && data.productName.size() <= 120
+        && data.category in ['Pão Tradicional', 'Pão Especial', 'Pastelaria', 'Salgados', 'Bolos & Encomendas']
+        && data.unit in ['Unidade', 'Kg', 'Dúzia', 'Tabuleiro', 'Saco']
+        && data.dispatchedQty is number
+        && data.dispatchedQty > 0
+        && data.dispatchedQty <= 100000
+        && data.deliveredQty is number
+        && data.deliveredQty >= 0
+        && data.deliveredQty <= 100000
+        && data.pendingQty is number
+        && data.pendingQty >= 0
+        && data.pendingQty <= 100000
+        && data.isRecorded is bool
+        && data.divergenceReason in [
+          '', 'cliente_ausente', 'recusa_cliente', 'falta_produto',
+          'produto_danificado', 'quantidade_incorreta', 'devolucao_no_momento', 'outro'
+        ]
+        && data.divergenceNotes is string
+        && data.divergenceNotes.size() <= 250
+        && data.overLimitAuthorized is bool
+        && (data.deliveredQty <= data.dispatchedQty || data.overLimitAuthorized == true)
+        && (!data.isRecorded || data.deliveredQty >= data.dispatchedQty || data.divergenceReason != '')
+        && data.correctedBy is string
+        && data.correctedBy.size() <= 120
+        && data.correctedAt is string
+        && data.correctedAt.size() <= 40
+        && data.correctionReason is string
+        && data.correctionReason.size() <= 300
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmittedNoteForDelivery(noteDoc, data) {
+      return noteDoc.data.ownerId == request.auth.uid
+        && noteDoc.data.status == 'emitida'
+        && noteDoc.data.orderId == data.orderId
+        && noteDoc.data.clientId == data.clientId;
+    }
+
+    function isValidDeliveryConclusion(data) {
+      return data.deliveredAt.size() >= 10
+        && data.receivedBy.size() >= 2
+        && (
+          (
+            data.status == 'entregue'
+            && data.hasDivergence == false
+            && data.totalPendingQty == 0
+            && data.overLimitAuthorized == false
+          ) || (
+            data.status == 'entregue_com_divergencia'
+            && data.hasDivergence == true
+            && data.divergenceSummary.size() >= 3
+          )
+        );
+    }
+
+    function isValidDeliveryAuditGrowth() {
+      return (
+        existing().auditTrail.size() < 30
+        && incoming().auditTrail.size() > existing().auditTrail.size()
+      ) || (
+        existing().auditTrail.size() == 30
+        && incoming().auditTrail.size() == 30
+        && incoming().auditTrail[0] is string
+        && incoming().auditTrail[0] != existing().auditTrail[0]
+      );
+    }
+
+    function isValidDeliveryDepartureUpdate() {
+      return existing().status == 'preparacao'
+        && incoming().status == 'em_distribuicao'
+        && incoming().departedAt.size() >= 10
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'distributorId', 'distributorName', 'departedAt', 'notes',
+          'status', 'auditTrail', 'updatedAt'
+        ]);
+    }
+
+    function isValidDeliveryOutcomeUpdate() {
+      return existing().status in ['em_distribuicao', 'entrega_parcial']
+        && (
+          (
+            incoming().status == 'entrega_parcial'
+            && incoming().deliveredAt.size() >= 10
+          )
+          || isValidDeliveryConclusion(incoming())
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'distributorId', 'distributorName', 'status', 'deliveredAt', 'receivedBy',
+          'notes', 'hasDivergence', 'divergenceSummary', 'overLimitAuthorized',
+          'overLimitJustification', 'totalDeliveredQty', 'totalPendingQty',
+          'auditTrail', 'updatedAt'
+        ]);
+    }
+
+    function isValidDeliveryInterruptionUpdate() {
+      return existing().status in ['preparacao', 'em_distribuicao', 'entrega_parcial']
+        && incoming().status == 'distribuicao_interrompida'
+        && incoming().interruptionReason.size() >= 5
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'interruptionReason', 'notes', 'auditTrail', 'updatedAt'
+        ]);
+    }
+
+    function isValidDeliveryCorrectionUpdate() {
+      return existing().status in ['entregue', 'entregue_com_divergencia']
+        && (
+          (
+            incoming().status == 'entrega_parcial'
+            && incoming().deliveredAt.size() >= 10
+          )
+          || isValidDeliveryConclusion(incoming())
+        )
+        && incoming().correctionCount == existing().correctionCount + 1
+        && incoming().lastCorrectedBy.size() >= 2
+        && incoming().lastCorrectedAt.size() >= 10
+        && incoming().lastCorrectionReason.size() >= 5
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'deliveredAt', 'receivedBy', 'notes', 'hasDivergence',
+          'divergenceSummary', 'overLimitAuthorized', 'overLimitJustification',
+          'totalDeliveredQty', 'totalPendingQty', 'correctionCount',
+          'lastCorrectedBy', 'lastCorrectedAt', 'lastCorrectionReason',
+          'auditTrail', 'updatedAt'
+        ]);
+    }
+
+    // --- Collection Rules ---
+
+    match /workspaces/{workspaceId} {
+      allow get: if isEmailVerified()
+        && isValidId(workspaceId)
+        && workspaceId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(workspaceId)
+        && workspaceId == request.auth.uid
+        && isValidWorkspace(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(workspaceId)
+        && workspaceId == request.auth.uid
+        && isValidWorkspace(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['bakeryName', 'seededDemo', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /clients/{clientId} {
+      allow get: if isEmailVerified()
+        && isValidId(clientId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(clientId)
+        && isValidClient(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(clientId)
+        && isValidClient(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'code', 'name', 'nif', 'contact', 'address', 'zone', 'route', 'notes', 'status', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(clientId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /products/{productId} {
+      allow get: if isEmailVerified()
+        && isValidId(productId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'internalCode', 'primaveraRef', 'name', 'category', 'unit', 'unitPrice', 'status', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(productId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /orders/{orderId} {
+      allow get: if isEmailVerified()
+        && isValidId(orderId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+            && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/clients/$(incoming().clientId))
+            && getAfter(/databases/$(database)/documents/clients/$(incoming().clientId)).data.ownerId == request.auth.uid
+          )
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && existing().ownerId == request.auth.uid
+        && !isTerminalOrderStatus(existing().status)
+        && isValidOrderStatusTransition(existing().status, incoming().status)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Edit draft order before confirmation
+          (
+            isEditableOrderStatus(existing().status)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'clientId', 'clientCode', 'clientName', 'clientZone', 'route',
+              'orderDate', 'shift', 'notes', 'totalAmount', 'itemCount',
+              'status', 'updatedAt'
+            ])
+          )
+          // Action 2: Operational state transition (and optional divergence note)
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'hasDivergence', 'divergenceNote', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(orderId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /order_items/{itemId} {
+      allow get: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidOrderItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+            && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.ownerId == request.auth.uid
+          )
+        )
+        && (
+          (
+            exists(/databases/$(database)/documents/products/$(incoming().productId))
+            && get(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/products/$(incoming().productId))
+            && getAfter(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          )
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidOrderItem(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().orderId == existing().orderId
+        && incoming().productId == existing().productId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && isEditableOrderStatus(
+          get(/databases/$(database)/documents/orders/$(existing().orderId)).data.status
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'orderedQty', 'subtotal', 'unitPrice', 'productName', 'primaveraRef',
+          'internalCode', 'category', 'unit', 'updatedAt'
+        ]);
+
+      allow delete: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    match /production_sheets/{sheetId} {
+      allow get: if isEmailVerified()
+        && isValidId(sheetId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(sheetId)
+        && isValidProductionSheet(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().status == 'por_iniciar'
+        && incoming().recordedCount == 0;
+
+      allow update: if isEmailVerified()
+        && isValidId(sheetId)
+        && isValidProductionSheet(incoming())
+        && existing().ownerId == request.auth.uid
+        && !isTerminalProductionStatus(existing().status)
+        && isValidProductionStatusTransition(existing().status, incoming().status)
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && (!(incoming().status in ['concluida', 'com_divergencia']) || incoming().recordedCount == incoming().itemCount)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'responsibleName', 'recordedCount', 'totalPlannedQty', 'totalProducedQty',
+          'status', 'hasDivergence', 'notes', 'lastUpdatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isEmailVerified()
+        && isValidId(sheetId)
+        && existing().ownerId == request.auth.uid
+        && !isTerminalProductionStatus(existing().status);
+    }
+
+    match /production_items/{itemId} {
+      allow get: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidProductionItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/production_sheets/$(incoming().sheetId))
+            && get(/databases/$(database)/documents/production_sheets/$(incoming().sheetId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/production_sheets/$(incoming().sheetId))
+            && getAfter(/databases/$(database)/documents/production_sheets/$(incoming().sheetId)).data.ownerId == request.auth.uid
+          )
+        )
+        && (
+          (
+            exists(/databases/$(database)/documents/products/$(incoming().productId))
+            && get(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/products/$(incoming().productId))
+            && getAfter(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          )
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidProductionItem(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().sheetId == existing().sheetId
+        && incoming().productId == existing().productId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && !isTerminalProductionStatus(
+          get(/databases/$(database)/documents/production_sheets/$(existing().sheetId)).data.status
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'plannedQty', 'producedQty', 'differenceQty', 'isRecorded',
+          'recordedBy', 'recordedAt', 'itemNotes', 'updatedAt'
+        ]);
+
+      allow delete: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid
+        && !isTerminalProductionStatus(
+          get(/databases/$(database)/documents/production_sheets/$(existing().sheetId)).data.status
+        );
+    }
+
+    match /delivery_notes/{noteId} {
+      allow get: if isEmailVerified()
+        && isValidId(noteId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(noteId)
+        && isValidDeliveryNote(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().status == 'emitida'
+        && incoming().cancelledBy == ''
+        && incoming().cancelledAtIso == ''
+        && incoming().cancellationReason == ''
+        && exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.ownerId == request.auth.uid
+        && !(get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status in ['rascunho', 'pendente', 'cancelada'])
+        && exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+        && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.ownerId == request.auth.uid;
+
+      // Emitted documents are immutable except for controlled cancellation/rectification
+      allow update: if isEmailVerified()
+        && isValidId(noteId)
+        && isValidDeliveryNote(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'emitida'
+        && incoming().status in ['anulada', 'retificada']
+        && incoming().cancelledBy.size() >= 2
+        && incoming().cancelledAtIso.size() >= 10
+        && incoming().cancellationReason.size() >= 5
+        && incoming().auditTrail.size() > existing().auditTrail.size()
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().orderId == existing().orderId
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'cancelledBy', 'cancelledAtIso', 'cancellationReason', 'auditTrail', 'updatedAt'
+        ]);
+
+      // Emitted operational guides cannot be deleted; only test reset may clear test records
+      allow delete: if isEmailVerified()
+        && isValidId(noteId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+
+    match /delivery_note_items/{itemId} {
+      allow get: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidDeliveryNoteItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/delivery_notes/$(incoming().noteId))
+            && get(/databases/$(database)/documents/delivery_notes/$(incoming().noteId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/delivery_notes/$(incoming().noteId))
+            && getAfter(/databases/$(database)/documents/delivery_notes/$(incoming().noteId)).data.ownerId == request.auth.uid
+          )
+        )
+        && (
+          (
+            exists(/databases/$(database)/documents/products/$(incoming().productId))
+            && get(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/products/$(incoming().productId))
+            && getAfter(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          )
+        );
+
+      // Delivery note line items are strictly immutable after emission
+      allow update: if false;
+
+      allow delete: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+
+    match /deliveries/{deliveryId} {
+      allow get: if isEmailVerified()
+        && isValidId(deliveryId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(deliveryId)
+        && isValidDelivery(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().status in ['preparacao', 'em_distribuicao']
+        && (incoming().status == 'preparacao' || incoming().departedAt.size() >= 10)
+        && incoming().deliveredAt == ''
+        && incoming().receivedBy == ''
+        && incoming().interruptionReason == ''
+        && incoming().totalDeliveredQty == 0
+        && incoming().correctionCount == 0
+        && incoming().lastCorrectedBy == ''
+        && incoming().lastCorrectedAt == ''
+        && incoming().lastCorrectionReason == ''
+        && exists(/databases/$(database)/documents/delivery_notes/$(incoming().deliveryNoteId))
+        && isValidEmittedNoteForDelivery(
+          get(/databases/$(database)/documents/delivery_notes/$(incoming().deliveryNoteId)),
+          incoming()
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(deliveryId)
+        && isValidDelivery(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'distribuicao_interrompida'
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().deliveryNoteId == existing().deliveryNoteId
+        && incoming().orderId == existing().orderId
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && isValidDeliveryAuditGrowth()
+        && (
+          isValidDeliveryDepartureUpdate()
+          || isValidDeliveryOutcomeUpdate()
+          || isValidDeliveryInterruptionUpdate()
+          || isValidDeliveryCorrectionUpdate()
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(deliveryId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+
+    match /delivery_items/{itemId} {
+      allow get: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidDeliveryItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/deliveries/$(incoming().deliveryId))
+            && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/deliveries/$(incoming().deliveryId))
+            && getAfter(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.ownerId == request.auth.uid
+          )
+        )
+        && (
+          (
+            exists(/databases/$(database)/documents/products/$(incoming().productId))
+            && get(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/products/$(incoming().productId))
+            && getAfter(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          )
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidDeliveryItem(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().deliveryId == existing().deliveryId
+        && incoming().deliveryNoteId == existing().deliveryNoteId
+        && incoming().deliveryNoteItemId == existing().deliveryNoteItemId
+        && incoming().orderId == existing().orderId
+        && incoming().productId == existing().productId
+        && incoming().dispatchedQty == existing().dispatchedQty
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && (
+          // Normal recording while delivery is in active flow
+          (
+            get(/databases/$(database)/documents/deliveries/$(existing().deliveryId)).data.status in ['preparacao', 'em_distribuicao', 'entrega_parcial']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveredQty', 'pendingQty', 'isRecorded', 'divergenceReason',
+              'divergenceNotes', 'overLimitAuthorized', 'updatedAt'
+            ])
+          )
+          // Audited correction after delivery conclusion requires explicit correction metadata
+          || (
+            get(/databases/$(database)/documents/deliveries/$(existing().deliveryId)).data.status in ['entregue', 'entregue_com_divergencia']
+            && incoming().correctedBy.size() >= 2
+            && incoming().correctedAt.size() >= 10
+            && incoming().correctionReason.size() >= 5
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveredQty', 'pendingQty', 'isRecorded', 'divergenceReason',
+              'divergenceNotes', 'overLimitAuthorized', 'correctedBy',
+              'correctedAt', 'correctionReason', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+  }
+}

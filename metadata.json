@@ -1,0 +1,6 @@
+{
+  "name": "PÃO EM ORDEM",
+  "description": "Sistema de gestão operacional de encomendas, produção, expedição, distribuição e conferência de entregas para padarias.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

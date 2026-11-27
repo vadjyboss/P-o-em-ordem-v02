@@ -1,0 +1,1429 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Estado de inicialização e metadados operacionais do ambiente da padaria.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bakeryName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "seededDemo": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "bakeryName", "seededDemo", "createdAt", "updatedAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Cliente comercial ou institucional atendido pela padaria.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-_]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "nif": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "contact": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60
+        },
+        "address": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "zone": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "route": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ativo", "inativo"]
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "code",
+        "name",
+        "nif",
+        "contact",
+        "address",
+        "zone",
+        "route",
+        "notes",
+        "status",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Produto de panificação ou pastelaria com referência Primavera.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "internalCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-_]+$"
+        },
+        "primaveraRef": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9\\-_.]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Pão Tradicional",
+            "Pão Especial",
+            "Pastelaria",
+            "Salgados",
+            "Bolos & Encomendas"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["Unidade", "Kg", "Dúzia", "Tabuleiro", "Saco"]
+        },
+        "unitPrice": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ativo", "inativo"]
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "internalCode",
+        "primaveraRef",
+        "name",
+        "category",
+        "unit",
+        "unitPrice",
+        "status",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Encomenda operacional associada a um cliente, data, turno e fluxo de estados.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-_]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "clientZone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "route": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "orderDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "shift": {
+          "type": "string",
+          "enum": ["manha", "tarde"]
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "rascunho",
+            "pendente",
+            "confirmada",
+            "em_preparacao",
+            "pronta_expedicao",
+            "em_distribuicao",
+            "entregue",
+            "entregue_com_divergencia",
+            "cancelada"
+          ]
+        },
+        "hasDivergence": {
+          "type": "boolean"
+        },
+        "divergenceNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "code",
+        "clientId",
+        "clientName",
+        "route",
+        "orderDate",
+        "status",
+        "hasDivergence",
+        "divergenceNote",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Linha de produto numa encomenda com cópia histórica de referência Primavera, descrição, unidade e preço.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "internalCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "primaveraRef": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Pão Tradicional",
+            "Pão Especial",
+            "Pastelaria",
+            "Salgados",
+            "Bolos & Encomendas"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["Unidade", "Kg", "Dúzia", "Tabuleiro", "Saco"]
+        },
+        "unitPrice": {
+          "type": "number"
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "orderedQty": {
+          "type": "number"
+        },
+        "producedQty": {
+          "type": "number"
+        },
+        "dispatchedQty": {
+          "type": "number"
+        },
+        "deliveredQty": {
+          "type": "number"
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "orderId",
+        "productId",
+        "productName",
+        "category",
+        "unit",
+        "orderedQty",
+        "producedQty",
+        "dispatchedQty",
+        "deliveredQty",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductionSheet": {
+      "title": "ProductionSheet",
+      "description": "Folha de produção consolidada por data, turno e âmbito de rota a partir de encomendas confirmadas ou em preparação.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-_]+$"
+        },
+        "productionDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "shift": {
+          "type": "string",
+          "enum": ["manha", "tarde"]
+        },
+        "routeScope": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "responsibleName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "sourceOrderIds": {
+          "type": "array"
+        },
+        "sourceOrderCodes": {
+          "type": "array"
+        },
+        "sourceOrderCount": {
+          "type": "number"
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "recordedCount": {
+          "type": "number"
+        },
+        "totalOrderedQty": {
+          "type": "number"
+        },
+        "totalPlannedQty": {
+          "type": "number"
+        },
+        "totalProducedQty": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["por_iniciar", "em_producao", "concluida", "com_divergencia"]
+        },
+        "hasDivergence": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "lastUpdatedBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "code",
+        "productionDate",
+        "shift",
+        "routeScope",
+        "responsibleName",
+        "sourceOrderIds",
+        "sourceOrderCodes",
+        "sourceOrderCount",
+        "itemCount",
+        "recordedCount",
+        "totalOrderedQty",
+        "totalPlannedQty",
+        "totalProducedQty",
+        "status",
+        "hasDivergence",
+        "notes",
+        "lastUpdatedBy",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductionItem": {
+      "title": "ProductionItem",
+      "description": "Artigo consolidado de uma folha de produção com snapshot do produto, quantidade encomendada, prevista e efetivamente produzida.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sheetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "internalCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "primaveraRef": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Pão Tradicional",
+            "Pão Especial",
+            "Pastelaria",
+            "Salgados",
+            "Bolos & Encomendas"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["Unidade", "Kg", "Dúzia", "Tabuleiro", "Saco"]
+        },
+        "orderCount": {
+          "type": "number"
+        },
+        "sourceOrderIds": {
+          "type": "array"
+        },
+        "orderedQty": {
+          "type": "number"
+        },
+        "plannedQty": {
+          "type": "number"
+        },
+        "producedQty": {
+          "type": "number"
+        },
+        "differenceQty": {
+          "type": "number"
+        },
+        "isRecorded": {
+          "type": "boolean"
+        },
+        "recordedBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "recordedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "itemNotes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "sheetId",
+        "productId",
+        "internalCode",
+        "primaveraRef",
+        "productName",
+        "category",
+        "unit",
+        "orderCount",
+        "sourceOrderIds",
+        "orderedQty",
+        "plannedQty",
+        "producedQty",
+        "differenceQty",
+        "isRecorded",
+        "recordedBy",
+        "recordedAt",
+        "itemNotes",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeliveryNote": {
+      "title": "DeliveryNote",
+      "description": "Guia de remessa operacional interna associada a uma encomenda e respetiva expedição (total ou parcial), com rastreabilidade e histórico imutável.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-_]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "productionSheetId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "productionSheetCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "clientNif": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "clientAddress": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "clientZone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "route": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "orderDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "shift": {
+          "type": "string",
+          "enum": ["manha", "tarde"]
+        },
+        "issuedAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "preparedBy": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "issuedBy": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["emitida", "anulada", "retificada"]
+        },
+        "dispatchKind": {
+          "type": "string",
+          "enum": ["total", "parcial"]
+        },
+        "hasDivergence": {
+          "type": "boolean"
+        },
+        "overLimitAuthorized": {
+          "type": "boolean"
+        },
+        "overLimitJustification": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "divergenceSummary": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "totalOrderedQty": {
+          "type": "number"
+        },
+        "totalProducedQty": {
+          "type": "number"
+        },
+        "totalDispatchedQty": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "rectifiesNoteId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "rectifiesNoteCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "cancelledBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "cancelledAtIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "cancellationReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "auditTrail": {
+          "type": "array"
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "code",
+        "orderId",
+        "orderCode",
+        "productionSheetId",
+        "productionSheetCode",
+        "clientId",
+        "clientCode",
+        "clientName",
+        "clientNif",
+        "clientAddress",
+        "clientZone",
+        "route",
+        "orderDate",
+        "shift",
+        "issuedAtIso",
+        "preparedBy",
+        "issuedBy",
+        "status",
+        "dispatchKind",
+        "hasDivergence",
+        "overLimitAuthorized",
+        "overLimitJustification",
+        "divergenceSummary",
+        "itemCount",
+        "totalOrderedQty",
+        "totalProducedQty",
+        "totalDispatchedQty",
+        "notes",
+        "rectifiesNoteId",
+        "rectifiesNoteCode",
+        "cancelledBy",
+        "cancelledAtIso",
+        "cancellationReason",
+        "auditTrail",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeliveryNoteItem": {
+      "title": "DeliveryNoteItem",
+      "description": "Linha imutável de artigo expedido numa guia de remessa operacional interna com quantidades de referência e referência Primavera.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "noteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderItemId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "internalCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "primaveraRef": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Pão Tradicional",
+            "Pão Especial",
+            "Pastelaria",
+            "Salgados",
+            "Bolos & Encomendas"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["Unidade", "Kg", "Dúzia", "Tabuleiro", "Saco"]
+        },
+        "orderedQty": {
+          "type": "number"
+        },
+        "producedQty": {
+          "type": "number"
+        },
+        "previouslyDispatchedQty": {
+          "type": "number"
+        },
+        "availableQty": {
+          "type": "number"
+        },
+        "dispatchedQty": {
+          "type": "number"
+        },
+        "differenceFromOrdered": {
+          "type": "number"
+        },
+        "differenceFromProduced": {
+          "type": "number"
+        },
+        "overLimitAuthorized": {
+          "type": "boolean"
+        },
+        "itemNotes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "noteId",
+        "orderId",
+        "orderItemId",
+        "productId",
+        "internalCode",
+        "primaveraRef",
+        "productName",
+        "category",
+        "unit",
+        "orderedQty",
+        "producedQty",
+        "previouslyDispatchedQty",
+        "availableQty",
+        "dispatchedQty",
+        "differenceFromOrdered",
+        "differenceFromProduced",
+        "overLimitAuthorized",
+        "itemNotes",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Delivery": {
+      "title": "Delivery",
+      "description": "Registo de distribuição e entrega associado a uma guia de remessa emitida, com controlo de saída, distribuidor, receção, divergências e histórico auditável.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-_]+$"
+        },
+        "deliveryNoteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deliveryNoteCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "clientContact": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "clientAddress": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "clientZone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "route": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "orderDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "shift": {
+          "type": "string",
+          "enum": ["manha", "tarde"]
+        },
+        "distributorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "distributorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "preparacao",
+            "em_distribuicao",
+            "entrega_parcial",
+            "entregue",
+            "entregue_com_divergencia",
+            "distribuicao_interrompida"
+          ]
+        },
+        "departedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "deliveredAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "receivedBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "hasDivergence": {
+          "type": "boolean"
+        },
+        "divergenceSummary": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "overLimitAuthorized": {
+          "type": "boolean"
+        },
+        "overLimitJustification": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "interruptionReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "totalDispatchedQty": {
+          "type": "number"
+        },
+        "totalDeliveredQty": {
+          "type": "number"
+        },
+        "totalPendingQty": {
+          "type": "number"
+        },
+        "correctionCount": {
+          "type": "number"
+        },
+        "lastCorrectedBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "lastCorrectedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "lastCorrectionReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "auditTrail": {
+          "type": "array"
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "code",
+        "deliveryNoteId",
+        "deliveryNoteCode",
+        "orderId",
+        "orderCode",
+        "clientId",
+        "clientCode",
+        "clientName",
+        "clientContact",
+        "clientAddress",
+        "clientZone",
+        "route",
+        "orderDate",
+        "shift",
+        "distributorId",
+        "distributorName",
+        "status",
+        "departedAt",
+        "deliveredAt",
+        "receivedBy",
+        "notes",
+        "hasDivergence",
+        "divergenceSummary",
+        "overLimitAuthorized",
+        "overLimitJustification",
+        "interruptionReason",
+        "itemCount",
+        "totalDispatchedQty",
+        "totalDeliveredQty",
+        "totalPendingQty",
+        "correctionCount",
+        "lastCorrectedBy",
+        "lastCorrectedAt",
+        "lastCorrectionReason",
+        "auditTrail",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeliveryItem": {
+      "title": "DeliveryItem",
+      "description": "Linha de artigo em distribuição com snapshot do produto, quantidade expedida, entregue, pendente e classificação de ocorrência.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deliveryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deliveryNoteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deliveryNoteItemId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "internalCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "primaveraRef": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Pão Tradicional",
+            "Pão Especial",
+            "Pastelaria",
+            "Salgados",
+            "Bolos & Encomendas"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["Unidade", "Kg", "Dúzia", "Tabuleiro", "Saco"]
+        },
+        "dispatchedQty": {
+          "type": "number"
+        },
+        "deliveredQty": {
+          "type": "number"
+        },
+        "pendingQty": {
+          "type": "number"
+        },
+        "isRecorded": {
+          "type": "boolean"
+        },
+        "divergenceReason": {
+          "type": "string",
+          "enum": [
+            "",
+            "cliente_ausente",
+            "recusa_cliente",
+            "falta_produto",
+            "produto_danificado",
+            "quantidade_incorreta",
+            "devolucao_no_momento",
+            "outro"
+          ]
+        },
+        "divergenceNotes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 250
+        },
+        "overLimitAuthorized": {
+          "type": "boolean"
+        },
+        "correctedBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "correctedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "correctionReason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "isTestData": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "deliveryId",
+        "deliveryNoteId",
+        "deliveryNoteItemId",
+        "orderId",
+        "productId",
+        "internalCode",
+        "primaveraRef",
+        "productName",
+        "category",
+        "unit",
+        "dispatchedQty",
+        "deliveredQty",
+        "pendingQty",
+        "isRecorded",
+        "divergenceReason",
+        "divergenceNotes",
+        "overLimitAuthorized",
+        "correctedBy",
+        "correctedAt",
+        "correctionReason",
+        "isTestData",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Configuração e estado de sementeira de dados do espaço de trabalho do operador."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Registos de clientes comerciais da padaria."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Catálogo de produtos e referências Primavera."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Encomendas de clientes com data, turno, totais e estado operacional."
+    },
+    "/order_items/{itemId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Linhas de produto das encomendas com cópia histórica do catálogo."
+    },
+    "/production_sheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/ProductionSheet" },
+      "description": "Folhas de produção consolidadas por data, turno e rota com controlo de estado e responsáveis."
+    },
+    "/production_items/{itemId}": {
+      "schema": { "$ref": "#/entities/ProductionItem" },
+      "description": "Artigos consolidados da folha de produção com quantidades previstas, produzidas e diferenças."
+    },
+    "/delivery_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/DeliveryNote" },
+      "description": "Guias de remessa operacionais internas emitidas por encomenda, com controlo de anulação/retificação."
+    },
+    "/delivery_note_items/{itemId}": {
+      "schema": { "$ref": "#/entities/DeliveryNoteItem" },
+      "description": "Linhas de produto expedidas em cada guia de remessa operacional interna."
+    },
+    "/deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/Delivery" },
+      "description": "Registos operacionais de distribuição e entregas ligados às guias de remessa válidas."
+    },
+    "/delivery_items/{itemId}": {
+      "schema": { "$ref": "#/entities/DeliveryItem" },
+      "description": "Linhas de entrega com quantidades expedidas, entregues, pendentes e ocorrências."
+    }
+  }
+}
