@@ -9,6 +9,21 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  console.log("[DIAG-PAYLOAD] Delivery Update:", {
+  status: 'entregue', // ou o status final aplicado
+  deliveredAt: cleanDeliveredAt,
+  receivedBy: cleanReceivedBy,
+  totalDeliveredQty: totalDeliveredQty,
+  totalPendingQty: totalPendingQty,
+  auditTrailLength: nextTrail.length,
+  updatedAtIsServerTimestamp: typeof serverTimestamp() === 'object' // Deve ser true
+});
+
+// SE estiveres a usar writeBatch para os items, adiciona também:
+console.log("[DIAG-PAYLOAD] Delivery Items Update:", {
+  // Lista as chaves exatas que estás a enviar para cada item
+  keysBeingUpdated: ['deliveredQty', 'pendingQty', 'isRecorded', 'divergenceReason', 'divergenceNotes', 'overLimitAuthorized', 'updatedAt']
+});
   updateDoc,
   where,
   writeBatch,
