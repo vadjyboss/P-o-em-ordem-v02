@@ -19,21 +19,10 @@ const ROADMAP_SPECS: Record<
     | 'producao'
     | 'guias'
     | 'distribuicao'
+    | 'conferencia'
   >,
   ModuleRoadmapSpec
 > = {
-  conferencia: {
-    title: 'Conferência e devoluções',
-    phase: 'Fase 6 — Fecho e Divergências',
-    purpose:
-      'Conferência final entre o encomendado, expedido e entregue no cliente, incluindo registo de devoluções, trocas e justificação de divergências.',
-    dependencies: ['Guias de remessa', 'Distribuição'],
-    plannedCapabilities: [
-      'Registo estruturado de divergências e motivos',
-      'Controlo de devoluções de produto e retorno de tabuleiros',
-      'Alimentação automática dos alertas do Dashboard',
-    ],
-  },
   relatorios: {
     title: 'Relatórios',
     phase: 'Fase 7 — Análise Operacional',
@@ -70,6 +59,7 @@ interface PlannedModuleViewProps {
     | 'producao'
     | 'guias'
     | 'distribuicao'
+    | 'conferencia'
   >;
   onBackToDashboard: () => void;
 }

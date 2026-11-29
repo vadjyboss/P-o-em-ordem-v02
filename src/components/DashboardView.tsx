@@ -1,6 +1,7 @@
 import {
   ArrowRight,
   AlertTriangle,
+  ClipboardCheck,
   Factory,
   FileText,
   RefreshCw,
@@ -11,6 +12,7 @@ import {
 import {getTodayIsoDate} from '../data/capeVerdeSeed';
 import {
   ClientRecord,
+  DeliveryConferenceRecord,
   DeliveryItemRecord,
   DeliveryNoteItemRecord,
   DeliveryNoteRecord,
@@ -23,7 +25,9 @@ import {
   ProductionItemRecord,
   ProductionSheetRecord,
   ProductionSummaryRow,
+  ReturnRecord,
 } from '../types/bakery';
+import {computeDashboardConferenceMetrics} from '../utils/conference';
 import {computeDashboardDeliveryMetrics} from '../utils/delivery';
 import {computeDashboardDispatchMetrics} from '../utils/dispatch';
 import {
@@ -42,6 +46,8 @@ interface DashboardViewProps {
   deliveryNoteItems: DeliveryNoteItemRecord[];
   deliveries: DeliveryRecord[];
   deliveryItems: DeliveryItemRecord[];
+  conferences: DeliveryConferenceRecord[];
+  returns: ReturnRecord[];
   loading: boolean;
   seeding: boolean;
   onResetDemoData: () => Promise<void>;
@@ -59,6 +65,8 @@ export function DashboardView({
   deliveryNoteItems,
   deliveries,
   deliveryItems,
+  conferences,
+  returns,
   loading,
   seeding,
   onResetDemoData,
@@ -90,6 +98,12 @@ export function DashboardView({
     deliveryNoteItems,
     deliveries,
     deliveryItems
+  );
+
+  const conferenceMetrics = computeDashboardConferenceMetrics(
+    deliveries,
+    conferences,
+    returns
   );
 
   // All metrics computed directly from Firestore documents (excluding cancelled orders from operational totals)
@@ -632,6 +646,87 @@ export function DashboardView({
             </p>
             <p className="text-[11px] text-[#6A5B50] mt-1">
               Total efetivamente entregue
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Conference & Returns Operational Indicators (Stage 6) */}
+      <section
+        aria-label="Indicadores de conferência e devoluções"
+        className="bg-white border border-[#E5DFD5] rounded-xl p-5 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#E5DFD5]">
+          <div className="flex items-center gap-2.5">
+            <ClipboardCheck className="w-4 h-4 text-[#9A4D16] shrink-0" />
+            <div>
+              <h2 className="text-base font-semibold text-[#231A14]">
+                Conferência e Devoluções
+              </h2>
+              <p className="text-xs text-[#6A5B50]">
+                Controlo de conferências por distribuição, divergências de
+                entrega e devoluções operacionais
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('conferencia')}
+            className="min-h-[40px] px-4 py-2 rounded-lg border border-[#DCD4C8] hover:bg-[#F3EFE9] text-xs sm:text-sm font-medium text-[#231A14] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap self-start sm:self-auto"
+          >
+            Gerir Conferência e Devoluções
+            <ArrowRight className="w-4 h-4 text-[#6A5B50]" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <p className="text-xs text-[#6A5B50]">Conferências pendentes</p>
+            <p className="font-mono tabular-nums text-2xl font-semibold text-[#B45309] mt-1">
+              {conferenceMetrics.pendingConferencesCount}
+            </p>
+            <p className="text-[11px] text-[#6A5B50] mt-1">
+              Distribuições por confirmar
+            </p>
+          </div>
+
+          <div>
+            <p className="text-xs text-[#6A5B50]">Conferências concluídas</p>
+            <p className="font-mono tabular-nums text-2xl font-semibold text-[#15803D] mt-1">
+              {conferenceMetrics.completedConferencesCount}
+            </p>
+            <p className="text-[11px] text-[#6A5B50] mt-1">
+              Confirmadas ou retificadas
+            </p>
+          </div>
+
+          <div>
+            <p className="text-xs text-[#6A5B50]">
+              Conferências com divergências
+            </p>
+            <p
+              className={`font-mono tabular-nums text-2xl font-semibold mt-1 ${
+                conferenceMetrics.divergentConferencesCount > 0
+                  ? 'text-[#B91C1C]'
+                  : 'text-[#231A14]'
+              }`}
+            >
+              {conferenceMetrics.divergentConferencesCount}
+            </p>
+            <p className="text-[11px] text-[#6A5B50] mt-1">
+              Diferenças ou devoluções
+            </p>
+          </div>
+
+          <div>
+            <p className="text-xs text-[#6A5B50]">
+              Quantidade total de produtos devolvidos
+            </p>
+            <p className="font-mono tabular-nums text-2xl font-semibold text-[#9A4D16] mt-1">
+              {formatProductionQty(conferenceMetrics.totalReturnedProductsQty)}
+            </p>
+            <p className="text-[11px] text-[#6A5B50] mt-1">
+              Soma dos registos de devolução
             </p>
           </div>
         </div>

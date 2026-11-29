@@ -25,20 +25,28 @@ import {auth, db, handleFirestoreError, OperationType} from '../firebase';
 import {
   ClientFormInput,
   ClientRecord,
+  ConferenceDivergenceReason,
+  ConferenceLineInput,
+  ConferenceRectifyInput,
+  ConferenceSaveInput,
+  ConferenceStatus,
   ConsolidatedProductPreview,
+  DeliveryConferenceItemRecord,
+  DeliveryConferenceRecord,
   DeliveryCorrectionInput,
   DeliveryCreateInput,
   DeliveryDivergenceReason,
   DeliveryItemRecord,
   DeliveryNoteCreateInput,
+  DeliveryNoteDistributionSummary,
   DeliveryNoteItemRecord,
   DeliveryNoteRecord,
   DeliveryNoteStatus,
-  DeliveryNoteDistributionSummary,
   DeliveryOutcomeInput,
   DeliveryRecord,
   DeliveryStatus,
   EntityStatus,
+  isConferenceConfirmed,
   isDeliveryActive,
   isDeliveryConcluded,
   isOrderEditable,
@@ -56,7 +64,18 @@ import {
   ProductionSheetFormInput,
   ProductionSheetRecord,
   ProductionStatus,
+  ReturnCreateInput,
+  ReturnItemRecord,
+  ReturnReason,
+  ReturnRecord,
+  ReturnRectifyInput,
+  ReturnStatus,
 } from '../types/bakery';
+import {
+  computeConferenceLineQuantities,
+  computeDashboardConferenceMetrics,
+  evaluateConferenceOutcome,
+} from '../utils/conference';
 import {
   computeDashboardDeliveryMetrics,
   computePendingQty,
@@ -69,24 +88,32 @@ import {
 import {
   computeProductionDifference,
   deriveProductionSheetStatus,
+  formatProductionQty,
 } from '../utils/production';
 import {
   BLUEPRINT_CONSTRAINTS,
   deriveDistributorId,
   normalizeProductionQty,
   sanitizeClientInput,
+  sanitizeConferenceSaveInput,
   sanitizeDeliveryCreateInput,
   sanitizeDeliveryNoteInput,
   sanitizeOrderInput,
   sanitizeProductInput,
   sanitizeProductionSheetInput,
+  sanitizeReturnCreateInput,
+  sanitizeReturnRectifyInput,
   validateCancellationReason,
+  validateConferenceInput,
+  validateConferenceRectifyInput,
   validateDeliveryCorrectionInput,
   validateDeliveryCreate,
   validateDeliveryInterruptionInput,
   validateDeliveryNoteCreate,
   validateDeliveryOutcomeInput,
   validateProductionQuantity,
+  validateReturnCreateInput,
+  validateReturnRectifyInput,
 } from '../utils/validation';
 
 function generateSafeDocId(prefix: string): string {
@@ -1652,6 +1679,893 @@ export async function annulOrRectifyDeliveryNote(
   }
 }
 
+const DELIVERY_SCHEMA_KEYS = [
+  'ownerId',
+  'code',
+  'deliveryNoteId',
+  'deliveryNoteCode',
+  'orderId',
+  'orderCode',
+  'clientId',
+  'clientCode',
+  'clientName',
+  'clientContact',
+  'clientAddress',
+  'clientZone',
+  'route',
+  'orderDate',
+  'shift',
+  'distributorId',
+  'distributorName',
+  'status',
+  'departedAt',
+  'deliveredAt',
+  'receivedBy',
+  'notes',
+  'hasDivergence',
+  'divergenceSummary',
+  'overLimitAuthorized',
+  'overLimitJustification',
+  'interruptionReason',
+  'itemCount',
+  'totalDispatchedQty',
+  'totalDeliveredQty',
+  'totalPendingQty',
+  'correctionCount',
+  'lastCorrectedBy',
+  'lastCorrectedAt',
+  'lastCorrectionReason',
+  'auditTrail',
+  'isTestData',
+  'createdAt',
+  'updatedAt',
+] as const;
+
+const DELIVERY_ACTION2_ALLOWED_KEYS = new Set<string>([
+  'distributorId',
+  'distributorName',
+  'status',
+  'deliveredAt',
+  'receivedBy',
+  'notes',
+  'hasDivergence',
+  'divergenceSummary',
+  'overLimitAuthorized',
+  'overLimitJustification',
+  'totalDeliveredQty',
+  'totalPendingQty',
+  'auditTrail',
+  'updatedAt',
+]);
+
+function appendAuditTrail(existingTrail: string[], entry: string): string[] {
+  const sanitized = existingTrail
+    .map((item) =>
+      typeof item === 'string' && item.trim().length > 0
+        ? item
+        : 'Registo anterior'
+    )
+    .slice(-29);
+  const cleanEntry = entry.trim().slice(0, 400) || 'Operação registada';
+  return [...sanitized, cleanEntry];
+}
+
+function resolveDistributorId(rawId: string, cleanName: string): string {
+  const trimmed = rawId.trim().slice(0, 64);
+  if (/^[a-zA-Z0-9_\-]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  return deriveDistributorId(cleanName);
+}
+
+const rawDeliverySnapshots = new Map<string, Record<string, unknown>>();
+const loggedLoadedDeliveryDiags = new Set<string>();
+
+export interface DeliveryFieldDiagnosticReport {
+  field: string;
+  observedValue: string;
+  realType: string;
+  normalizedValue: string;
+  normalizedType: string;
+  rawVsNormalizedDiverged: boolean;
+  rule: string;
+  result: 'PASS' | 'FAIL';
+  failReason: string | null;
+}
+
+export interface DeliveryConclusionDiagnosticCheck {
+  check: string;
+  rule: string;
+  result: 'PASS' | 'FAIL';
+  failReason: string | null;
+}
+
+export interface DeliveryRuleDiagnosticReport {
+  deliveryId: string;
+  operation: string;
+  step: string;
+  emailVerified: boolean;
+  schemaCheck: {
+    existingKeyCount: number;
+    mergedKeyCount: number;
+    missingKeys: string[];
+    extraKeys: string[];
+    result: 'PASS' | 'FAIL';
+  };
+  fieldReports: DeliveryFieldDiagnosticReport[];
+  conclusionChecks: DeliveryConclusionDiagnosticCheck[];
+  failedFields: string[];
+  failedConclusionChecks: string[];
+  rawVsNormalizedDivergences: string[];
+  probableCause: {
+    legacyOrInvalidDocData: boolean;
+    rawVsNormalizedDivergence: boolean;
+    invalidConclusionCondition: boolean;
+    deployedRulesMismatchLikely: boolean;
+    summary: string;
+  };
+}
+
+function classifySafeFieldType(val: unknown): string {
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (Array.isArray(val)) return 'array';
+  if (typeof val === 'number' && Number.isNaN(val)) return 'NaN';
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    '_methodName' in val &&
+    (val as {_methodName?: unknown})._methodName === 'serverTimestamp'
+  ) {
+    return 'serverTimestamp';
+  }
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    ('toDate' in val || 'seconds' in val)
+  ) {
+    return 'timestamp';
+  }
+  return typeof val;
+}
+
+function isRealFirestoreTimestamp(val: unknown): boolean {
+  if (typeof val !== 'object' || val === null) return false;
+  const candidate = val as {
+    toDate?: unknown;
+    seconds?: unknown;
+    nanoseconds?: unknown;
+    _methodName?: unknown;
+  };
+  if (candidate._methodName === 'serverTimestamp') return true;
+  return (
+    typeof candidate.toDate === 'function' ||
+    (typeof candidate.seconds === 'number' &&
+      Number.isFinite(candidate.seconds))
+  );
+}
+
+function isServerTimestampSentinelValue(val: unknown): boolean {
+  return (
+    typeof val === 'object' &&
+    val !== null &&
+    '_methodName' in val &&
+    (val as {_methodName?: unknown})._methodName === 'serverTimestamp'
+  );
+}
+
+function maskDiagnosticValue(field: string, val: unknown): string {
+  if (val === null) return 'null';
+  if (val === undefined) return 'undefined';
+  if (isServerTimestampSentinelValue(val)) return '<serverTimestamp()>';
+  if (isRealFirestoreTimestamp(val)) {
+    const candidate = val as {toDate?: () => Date; seconds?: number};
+    if (typeof candidate.toDate === 'function') {
+      try {
+        return `<Timestamp ${candidate.toDate().toISOString().slice(0, 19)}Z>`;
+      } catch {
+        return '<Timestamp>';
+      }
+    }
+    return `<Timestamp seconds=${candidate.seconds}>`;
+  }
+  if (Array.isArray(val)) {
+    const firstType = val.length > 0 ? classifySafeFieldType(val[0]) : 'empty';
+    return `[Array len=${val.length}, first=${firstType}]`;
+  }
+  if (typeof val === 'boolean' || typeof val === 'number') {
+    return String(val);
+  }
+  if (typeof val === 'string') {
+    if (val.length === 0) return '"" (len=0)';
+    const safeOperationalFields = new Set([
+      'code',
+      'deliveryNoteCode',
+      'orderCode',
+      'clientCode',
+      'orderDate',
+      'shift',
+      'status',
+      'departedAt',
+      'deliveredAt',
+      'lastCorrectedAt',
+    ]);
+    if (safeOperationalFields.has(field)) {
+      return `"${val.slice(0, 40)}" (len=${val.length})`;
+    }
+    if (
+      field === 'ownerId' ||
+      field === 'deliveryNoteId' ||
+      field === 'orderId' ||
+      field === 'clientId' ||
+      field === 'distributorId'
+    ) {
+      const prefix = val.slice(0, 4);
+      const suffix = val.length > 8 ? val.slice(-4) : '';
+      return `"${prefix}***${suffix}" (len=${val.length})`;
+    }
+    return `[masked string len=${val.length}]`;
+  }
+  return `[${typeof val}]`;
+}
+
+function isStrictValidId(val: unknown): boolean {
+  return (
+    typeof val === 'string' &&
+    val.length >= 1 &&
+    val.length <= 128 &&
+    /^[a-zA-Z0-9_\-]+$/.test(val)
+  );
+}
+
+export function diagnoseDeliveryAgainstRules(
+  deliveryId: string,
+  operation: string,
+  step: string,
+  rawServerData: Record<string, unknown> | null,
+  normalizedDelivery: DeliveryRecord | null,
+  payload: Record<string, unknown> | null,
+  expectedAuthUid: string | null = auth.currentUser?.uid ?? null,
+  expectedEmailVerified: boolean = auth.currentUser?.emailVerified === true
+): DeliveryRuleDiagnosticReport {
+  const baseData: Record<string, unknown> = rawServerData
+    ? {...rawServerData}
+    : {};
+  const merged: Record<string, unknown> = payload
+    ? {...baseData, ...payload}
+    : {...baseData};
+  const normalizedRecord = normalizedDelivery
+    ? (normalizedDelivery as unknown as Record<string, unknown>)
+    : null;
+
+  const existingKeys = Object.keys(baseData);
+  const mergedKeys = Object.keys(merged);
+  const missingKeys = DELIVERY_SCHEMA_KEYS.filter((k) => !(k in merged));
+  const extraKeys = mergedKeys.filter(
+    (k) => !(DELIVERY_SCHEMA_KEYS as readonly string[]).includes(k)
+  );
+  const schemaOk = missingKeys.length === 0 && extraKeys.length === 0;
+
+  const fieldReports: DeliveryFieldDiagnosticReport[] = [];
+  const rawVsNormalizedDivergences: string[] = [];
+
+  const evalField = (
+    field: (typeof DELIVERY_SCHEMA_KEYS)[number],
+    rule: string,
+    checkFn: (val: unknown, docObj: Record<string, unknown>) => string | null
+  ) => {
+    const val = merged[field];
+    const realType = classifySafeFieldType(val);
+    const hasRaw = rawServerData ? field in rawServerData : false;
+    const rawVal = rawServerData?.[field];
+    const rawType = hasRaw ? classifySafeFieldType(rawVal) : 'missing';
+    const normVal = normalizedRecord?.[field];
+    const normType = normalizedRecord
+      ? classifySafeFieldType(normVal)
+      : 'unavailable';
+
+    let diverged = false;
+    if (rawServerData && normalizedRecord && !(payload && field in payload)) {
+      if (!hasRaw) {
+        diverged = true;
+      } else if (rawType !== normType) {
+        diverged = true;
+      } else if (
+        field === 'shift' &&
+        rawVal !== 'manha' &&
+        rawVal !== 'tarde'
+      ) {
+        diverged = true;
+      } else if (
+        field === 'auditTrail' &&
+        Array.isArray(rawVal) &&
+        rawVal.some((item) => typeof item !== 'string' || item.trim() === '')
+      ) {
+        diverged = true;
+      }
+    }
+    if (diverged) {
+      rawVsNormalizedDivergences.push(
+        `${field}: raw(${rawType}) -> normalized(${normType})`
+      );
+    }
+
+    const failReason = !(field in merged)
+      ? `Campo obrigatório ausente no documento.`
+      : checkFn(val, merged);
+
+    fieldReports.push({
+      field,
+      observedValue: maskDiagnosticValue(field, val),
+      realType,
+      normalizedValue: normalizedRecord
+        ? maskDiagnosticValue(field, normVal)
+        : 'unavailable',
+      normalizedType: normType,
+      rawVsNormalizedDiverged: diverged,
+      rule,
+      result: failReason === null ? 'PASS' : 'FAIL',
+      failReason,
+    });
+  };
+
+  evalField(
+    'ownerId',
+    'is string && isValidId && == request.auth.uid',
+    (v) => {
+      if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+      if (!isStrictValidId(v)) return 'Falha em isValidId (^[a-zA-Z0-9_\\-]+$, 1..128).';
+      if (expectedAuthUid && v !== expectedAuthUid) {
+        return 'ownerId diferente do request.auth.uid atual.';
+      }
+      return null;
+    }
+  );
+  evalField(
+    'code',
+    'is string && size 2..32 && ^[A-Z0-9\\-_]+$',
+    (v) => {
+      if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+      if (v.length < 2 || v.length > 32) return `Comprimento inválido (${v.length}, esperado 2..32).`;
+      if (!/^[A-Z0-9\-_]+$/.test(v)) return 'Não corresponde a ^[A-Z0-9\\-_]+$.';
+      return null;
+    }
+  );
+  evalField('deliveryNoteId', 'is string && isValidId', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return isStrictValidId(v) ? null : 'Falha em isValidId.';
+  });
+  evalField('deliveryNoteCode', 'is string && size 2..32', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length >= 2 && v.length <= 32
+      ? null
+      : `Comprimento inválido (${v.length}, esperado 2..32).`;
+  });
+  evalField('orderId', 'is string && isValidId', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return isStrictValidId(v) ? null : 'Falha em isValidId.';
+  });
+  evalField('orderCode', 'is string && size 2..32', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length >= 2 && v.length <= 32
+      ? null
+      : `Comprimento inválido (${v.length}, esperado 2..32).`;
+  });
+  evalField('clientId', 'is string && isValidId', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return isStrictValidId(v) ? null : 'Falha em isValidId.';
+  });
+  evalField('clientCode', 'is string && size <= 32', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 32 ? null : `Comprimento > 32 (${v.length}).`;
+  });
+  evalField('clientName', 'is string && size 2..120', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length >= 2 && v.length <= 120
+      ? null
+      : `Comprimento inválido (${v.length}, esperado 2..120).`;
+  });
+  evalField('clientContact', 'is string && size <= 60', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 60 ? null : `Comprimento > 60 (${v.length}).`;
+  });
+  evalField('clientAddress', 'is string && size <= 200', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 200 ? null : `Comprimento > 200 (${v.length}).`;
+  });
+  evalField('clientZone', 'is string && size <= 60', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 60 ? null : `Comprimento > 60 (${v.length}).`;
+  });
+  evalField('route', 'is string && size 2..60', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length >= 2 && v.length <= 60
+      ? null
+      : `Comprimento inválido (${v.length}, esperado 2..60).`;
+  });
+  evalField(
+    'orderDate',
+    'is string && size == 10 && ^[0-9]{4}-[0-9]{2}-[0-9]{2}$',
+    (v) => {
+      if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+      if (v.length !== 10) return `Comprimento != 10 (${v.length}).`;
+      return /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(v)
+        ? null
+        : 'Formato inválido (esperado AAAA-MM-DD).';
+    }
+  );
+  evalField('shift', "in ['manha', 'tarde']", (v) =>
+    v === 'manha' || v === 'tarde'
+      ? null
+      : `Valor inválido (${String(v)}, esperado 'manha' | 'tarde').`
+  );
+  evalField('distributorId', 'is string && isValidId', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return isStrictValidId(v) ? null : 'Falha em isValidId.';
+  });
+  evalField('distributorName', 'is string && size 2..120', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length >= 2 && v.length <= 120
+      ? null
+      : `Comprimento inválido (${v.length}, esperado 2..120).`;
+  });
+  evalField(
+    'status',
+    "in ['preparacao', 'em_distribuicao', 'entrega_parcial', 'entregue', 'entregue_com_divergencia', 'distribuicao_interrompida']",
+    (v) =>
+      typeof v === 'string' &&
+      [
+        'preparacao',
+        'em_distribuicao',
+        'entrega_parcial',
+        'entregue',
+        'entregue_com_divergencia',
+        'distribuicao_interrompida',
+      ].includes(v)
+        ? null
+        : `Estado inválido (${String(v)}).`
+  );
+  evalField('departedAt', 'is string && size <= 40', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 40 ? null : `Comprimento > 40 (${v.length}).`;
+  });
+  evalField('deliveredAt', 'is string && size <= 40', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 40 ? null : `Comprimento > 40 (${v.length}).`;
+  });
+  evalField('receivedBy', 'is string && size <= 120', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 120 ? null : `Comprimento > 120 (${v.length}).`;
+  });
+  evalField('notes', 'is string && size <= 500', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 500 ? null : `Comprimento > 500 (${v.length}).`;
+  });
+  evalField('hasDivergence', 'is bool', (v) =>
+    typeof v === 'boolean'
+      ? null
+      : `Esperado boolean estrito, recebido ${classifySafeFieldType(v)}.`
+  );
+  evalField('divergenceSummary', 'is string && size <= 300', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 300 ? null : `Comprimento > 300 (${v.length}).`;
+  });
+  evalField('overLimitAuthorized', 'is bool', (v) =>
+    typeof v === 'boolean'
+      ? null
+      : `Esperado boolean estrito, recebido ${classifySafeFieldType(v)}.`
+  );
+  evalField(
+    'overLimitJustification',
+    'is string && size <= 300 && (!overLimitAuthorized || size >= 5)',
+    (v, docObj) => {
+      if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+      if (v.length > 300) return `Comprimento > 300 (${v.length}).`;
+      if (docObj.overLimitAuthorized === true && v.length < 5) {
+        return `overLimitAuthorized=true exige justificação >= 5 chars (atual=${v.length}).`;
+      }
+      return null;
+    }
+  );
+  evalField('interruptionReason', 'is string && size <= 300', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 300 ? null : `Comprimento > 300 (${v.length}).`;
+  });
+  evalField('itemCount', 'is number && 1..500', (v) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      return `Esperado number finito, recebido ${classifySafeFieldType(v)}.`;
+    }
+    return v >= 1 && v <= 500
+      ? null
+      : `Valor fora do intervalo [1, 500] (${v}).`;
+  });
+  evalField('totalDispatchedQty', 'is number && > 0 && <= 10000000', (v) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      return `Esperado number finito, recebido ${classifySafeFieldType(v)}.`;
+    }
+    return v > 0 && v <= 10000000
+      ? null
+      : `Valor fora do intervalo (0, 10000000] (${v}).`;
+  });
+  evalField(
+    'totalDeliveredQty',
+    'is number && 0..10000000 && (<= totalDispatchedQty || overLimitAuthorized == true)',
+    (v, docObj) => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) {
+        return `Esperado number finito, recebido ${classifySafeFieldType(v)}.`;
+      }
+      if (v < 0 || v > 10000000) {
+        return `Valor fora do intervalo [0, 10000000] (${v}).`;
+      }
+      if (
+        typeof docObj.totalDispatchedQty === 'number' &&
+        v > docObj.totalDispatchedQty &&
+        docObj.overLimitAuthorized !== true
+      ) {
+        return `totalDeliveredQty (${v}) > totalDispatchedQty (${docObj.totalDispatchedQty}) sem overLimitAuthorized=true.`;
+      }
+      return null;
+    }
+  );
+  evalField('totalPendingQty', 'is number && 0..10000000', (v) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      return `Esperado number finito, recebido ${classifySafeFieldType(v)}.`;
+    }
+    return v >= 0 && v <= 10000000
+      ? null
+      : `Valor fora do intervalo [0, 10000000] (${v}).`;
+  });
+  evalField('correctionCount', 'is number && 0..100', (v) => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      return `Esperado number finito, recebido ${classifySafeFieldType(v)}.`;
+    }
+    return v >= 0 && v <= 100
+      ? null
+      : `Valor fora do intervalo [0, 100] (${v}).`;
+  });
+  evalField('lastCorrectedBy', 'is string && size <= 120', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 120 ? null : `Comprimento > 120 (${v.length}).`;
+  });
+  evalField('lastCorrectedAt', 'is string && size <= 40', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 40 ? null : `Comprimento > 40 (${v.length}).`;
+  });
+  evalField('lastCorrectionReason', 'is string && size <= 300', (v) => {
+    if (typeof v !== 'string') return `Esperado string, recebido ${classifySafeFieldType(v)}.`;
+    return v.length <= 300 ? null : `Comprimento > 300 (${v.length}).`;
+  });
+  evalField(
+    'auditTrail',
+    'is list && size 1..30 && auditTrail[0] is string',
+    (v) => {
+      if (!Array.isArray(v)) return `Esperado list/array, recebido ${classifySafeFieldType(v)}.`;
+      if (v.length < 1 || v.length > 30) {
+        return `Comprimento inválido (${v.length}, esperado 1..30).`;
+      }
+      if (typeof v[0] !== 'string') {
+        return `auditTrail[0] esperado string, recebido ${classifySafeFieldType(v[0])}.`;
+      }
+      return null;
+    }
+  );
+  evalField('isTestData', 'is bool', (v) =>
+    typeof v === 'boolean'
+      ? null
+      : `Esperado boolean estrito, recebido ${classifySafeFieldType(v)}.`
+  );
+  evalField('createdAt', 'is timestamp', (v) =>
+    isRealFirestoreTimestamp(v)
+      ? null
+      : `Esperado Firestore Timestamp, recebido ${classifySafeFieldType(v)}.`
+  );
+  evalField('updatedAt', 'is timestamp (== request.time on write)', (v) =>
+    isRealFirestoreTimestamp(v)
+      ? null
+      : `Esperado Firestore Timestamp / serverTimestamp(), recebido ${classifySafeFieldType(v)}.`
+  );
+
+  const conclusionChecks: DeliveryConclusionDiagnosticCheck[] = [];
+  const addCheck = (check: string, rule: string, failReason: string | null) => {
+    conclusionChecks.push({
+      check,
+      rule,
+      result: failReason === null ? 'PASS' : 'FAIL',
+      failReason,
+    });
+  };
+
+  addCheck(
+    'isEmailVerified',
+    'request.auth != null && request.auth.token.email_verified == true',
+    expectedEmailVerified ? null : 'Utilizador não autenticado ou emailVerified != true.'
+  );
+  addCheck(
+    'isValidId(deliveryId)',
+    '^[a-zA-Z0-9_\\-]+$ && 1..128',
+    isStrictValidId(deliveryId) ? null : `ID inválido: ${deliveryId}`
+  );
+  addCheck(
+    'schema_39_keys',
+    'data.keys().hasAll(39) && data.keys().hasOnly(39)',
+    schemaOk
+      ? null
+      : `Chaves em falta=[${missingKeys.join(',')}] extra=[${extraKeys.join(',')}].`
+  );
+
+  if (rawServerData && payload) {
+    addCheck(
+      'existing.ownerId == uid',
+      'existing().ownerId == request.auth.uid',
+      expectedAuthUid && rawServerData.ownerId === expectedAuthUid
+        ? null
+        : 'existing().ownerId difere do request.auth.uid.'
+    );
+    addCheck(
+      'existing.not_interrupted',
+      "existing().status != 'distribuicao_interrompida'",
+      rawServerData.status !== 'distribuicao_interrompida'
+        ? null
+        : 'Documento já se encontra interrompido.'
+    );
+    addCheck(
+      'action2.existing_status',
+      "existing().status in ['em_distribuicao', 'entrega_parcial']",
+      rawServerData.status === 'em_distribuicao' ||
+        rawServerData.status === 'entrega_parcial'
+        ? null
+        : `Estado atual inválido para Action 2: ${String(rawServerData.status)}.`
+    );
+
+    const existingTrailLen = Array.isArray(rawServerData.auditTrail)
+      ? rawServerData.auditTrail.length
+      : -1;
+    const nextTrailLen = Array.isArray(merged.auditTrail)
+      ? merged.auditTrail.length
+      : -1;
+    addCheck(
+      'auditTrail.growth',
+      'incoming().auditTrail.size() <= 30 && (> existing.size() || existing.size() == 30)',
+      nextTrailLen >= 1 &&
+        nextTrailLen <= 30 &&
+        (nextTrailLen > existingTrailLen || existingTrailLen === 30)
+        ? null
+        : `auditTrail não cresceu (existing=${existingTrailLen}, incoming=${nextTrailLen}).`
+    );
+
+    addCheck(
+      'updatedAt == request.time',
+      'incoming().updatedAt == request.time (serverTimestamp())',
+      isServerTimestampSentinelValue(payload.updatedAt)
+        ? null
+        : `Payload updatedAt não é serverTimestamp() (${classifySafeFieldType(payload.updatedAt)}).`
+    );
+
+    const invalidAffected = Object.keys(payload).filter(
+      (k) => !DELIVERY_ACTION2_ALLOWED_KEYS.has(k)
+    );
+    addCheck(
+      'action2.affectedKeys',
+      'incoming().diff(existing()).affectedKeys().hasOnly(14 Action 2 keys)',
+      invalidAffected.length === 0
+        ? null
+        : `Chaves fora da allowlist da Action 2: [${invalidAffected.join(',')}].`
+    );
+  }
+
+  const targetStatus = merged.status;
+  if (
+    payload !== null ||
+    targetStatus === 'entregue' ||
+    targetStatus === 'entregue_com_divergencia'
+  ) {
+    if (targetStatus === 'entrega_parcial') {
+      addCheck(
+        'action2.partial_deliveredAt',
+        "status == 'entrega_parcial' && deliveredAt.size() >= 10",
+        typeof merged.deliveredAt === 'string' && merged.deliveredAt.length >= 10
+          ? null
+          : 'deliveredAt com comprimento < 10.'
+      );
+    } else if (
+      targetStatus === 'entregue' ||
+      targetStatus === 'entregue_com_divergencia'
+    ) {
+      addCheck(
+        'isValidDeliveryConclusion.deliveredAt',
+        'data.deliveredAt is string && size() >= 10',
+        typeof merged.deliveredAt === 'string' && merged.deliveredAt.length >= 10
+          ? null
+          : `deliveredAt inválido (len=${typeof merged.deliveredAt === 'string' ? merged.deliveredAt.length : classifySafeFieldType(merged.deliveredAt)}).`
+      );
+      addCheck(
+        'isValidDeliveryConclusion.receivedBy',
+        'data.receivedBy is string && size() >= 2',
+        typeof merged.receivedBy === 'string' && merged.receivedBy.length >= 2
+          ? null
+          : `receivedBy inválido (len=${typeof merged.receivedBy === 'string' ? merged.receivedBy.length : classifySafeFieldType(merged.receivedBy)}).`
+      );
+      if (targetStatus === 'entregue') {
+        addCheck(
+          'isValidDeliveryConclusion.normal',
+          'hasDivergence == false && totalPendingQty == 0 && overLimitAuthorized == false',
+          merged.hasDivergence === false &&
+            merged.totalPendingQty === 0 &&
+            merged.overLimitAuthorized === false
+            ? null
+            : `Invariante violada (hasDivergence=${String(merged.hasDivergence)}, totalPendingQty=${String(merged.totalPendingQty)}, overLimitAuthorized=${String(merged.overLimitAuthorized)}).`
+        );
+      } else {
+        addCheck(
+          'isValidDeliveryConclusion.divergent',
+          'hasDivergence == true && divergenceSummary.size() >= 3',
+          merged.hasDivergence === true &&
+            typeof merged.divergenceSummary === 'string' &&
+            merged.divergenceSummary.length >= 3
+            ? null
+            : `Invariante violada (hasDivergence=${String(merged.hasDivergence)}, divergenceSummaryLen=${typeof merged.divergenceSummary === 'string' ? merged.divergenceSummary.length : classifySafeFieldType(merged.divergenceSummary)}).`
+        );
+      }
+    } else if (payload !== null) {
+      addCheck(
+        'action2.targetStatus',
+        "status in ['entrega_parcial', 'entregue', 'entregue_com_divergencia']",
+        `Estado destino inválido para Action 2: ${String(targetStatus)}.`
+      );
+    }
+  }
+
+  const failedFields = fieldReports
+    .filter((r) => r.result === 'FAIL')
+    .map((r) => `${r.field} (${r.failReason})`);
+  const failedConclusionChecks = conclusionChecks
+    .filter((c) => c.result === 'FAIL')
+    .map((c) => `${c.check} (${c.failReason})`);
+
+  const legacyOrInvalidDocData =
+    !schemaOk ||
+    fieldReports.some(
+      (r) =>
+        r.result === 'FAIL' && !(payload !== null && r.field in payload)
+    );
+  const rawVsNormalizedDivergence = rawVsNormalizedDivergences.length > 0;
+  const invalidConclusionCondition = conclusionChecks.some(
+    (c) => c.result === 'FAIL'
+  );
+  const deployedRulesMismatchLikely =
+    !legacyOrInvalidDocData &&
+    !rawVsNormalizedDivergence &&
+    !invalidConclusionCondition &&
+    failedFields.length === 0;
+
+  const summary = deployedRulesMismatchLikely
+    ? 'Todas as 39 propriedades e condições locais de isValidDelivery/isValidDeliveryConclusion passaram: forte indício de regras publicadas na base configurada diferentes de firestore.rules.'
+    : [
+        legacyOrInvalidDocData
+          ? 'Dados pré-existentes/inválidos detetados em campos do documento.'
+          : null,
+        rawVsNormalizedDivergence
+          ? 'Divergência entre os tipos crus do Firestore e os valores normalizados pela aplicação.'
+          : null,
+        invalidConclusionCondition
+          ? 'Condição de conclusão/atualização inválida face às regras.'
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+  return {
+    deliveryId,
+    operation,
+    step,
+    emailVerified: expectedEmailVerified,
+    schemaCheck: {
+      existingKeyCount: existingKeys.length,
+      mergedKeyCount: mergedKeys.length,
+      missingKeys,
+      extraKeys,
+      result: schemaOk ? 'PASS' : 'FAIL',
+    },
+    fieldReports,
+    conclusionChecks,
+    failedFields,
+    failedConclusionChecks,
+    rawVsNormalizedDivergences,
+    probableCause: {
+      legacyOrInvalidDocData,
+      rawVsNormalizedDivergence,
+      invalidConclusionCondition,
+      deployedRulesMismatchLikely,
+      summary,
+    },
+  };
+}
+
+function buildSafeDeliveryRuleDiagnostics(
+  deliveryId: string,
+  operation: string,
+  step: string,
+  serverData: Record<string, unknown> | null,
+  payload: Record<string, unknown>,
+  itemsToUpdateCount: number,
+  normalizedDelivery: DeliveryRecord | null = null
+) {
+  const fullReport = diagnoseDeliveryAgainstRules(
+    deliveryId,
+    operation,
+    step,
+    serverData,
+    normalizedDelivery,
+    payload
+  );
+
+  const failedRuleGroups: string[] = [
+    ...fullReport.fieldReports
+      .filter((r) => r.result === 'FAIL')
+      .map((r) => `field:${r.field}`),
+    ...fullReport.conclusionChecks
+      .filter((c) => c.result === 'FAIL')
+      .map((c) => `rule:${c.check}`),
+  ];
+
+  const fieldTypes: Record<string, string> = {};
+  if (serverData) {
+    for (const [k, v] of Object.entries(serverData)) {
+      fieldTypes[k] = classifySafeFieldType(v);
+    }
+
+    const merged: Record<string, unknown> = {...serverData, ...payload};
+    const existingTrail = Array.isArray(serverData.auditTrail)
+      ? serverData.auditTrail
+      : [];
+    const nextTrail = Array.isArray(payload.auditTrail)
+      ? payload.auditTrail
+      : [];
+
+    return {
+      deliveryId,
+      operation,
+      step,
+      emailVerified: fullReport.emailVerified,
+      nonSensitiveState: {
+        existingStatus: String(serverData.status ?? ''),
+        targetStatus: String(payload.status ?? ''),
+        itemCount: Number(serverData.itemCount ?? 0),
+        itemsToUpdateCount,
+        totalDispatchedQty: Number(merged.totalDispatchedQty ?? 0),
+        totalDeliveredQty: Number(merged.totalDeliveredQty ?? 0),
+        totalPendingQty: Number(merged.totalPendingQty ?? 0),
+        hasDivergence: merged.hasDivergence === true,
+        overLimitAuthorized: merged.overLimitAuthorized === true,
+        correctionCount: Number(serverData.correctionCount ?? 0),
+        existingAuditTrailLen: existingTrail.length,
+        nextAuditTrailLen: nextTrail.length,
+        existingKeyCount: fullReport.schemaCheck.existingKeyCount,
+        missingKeysCount: fullReport.schemaCheck.missingKeys.length,
+        extraKeysCount: fullReport.schemaCheck.extraKeys.length,
+      },
+      fieldTypes,
+      failedRuleGroups,
+      rawVsNormalizedDivergences: fullReport.rawVsNormalizedDivergences,
+      probableCause: fullReport.probableCause,
+    };
+  }
+
+  return {
+    deliveryId,
+    operation,
+    step,
+    emailVerified: fullReport.emailVerified,
+    nonSensitiveState: {
+      serverExists: false,
+      itemsToUpdateCount,
+      targetStatus: String(payload.status ?? ''),
+    },
+    fieldTypes,
+    failedRuleGroups: [...failedRuleGroups, 'server_doc_missing_or_unreadable'],
+  };
+}
+
 export function subscribeDeliveries(
   ownerId: string,
   onData: (deliveries: DeliveryRecord[]) => void
@@ -1662,8 +2576,10 @@ export function subscribeDeliveries(
     q,
     (snapshot) => {
       const rows: DeliveryRecord[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
+        const data = d.data() as Record<string, unknown>;
+        rawDeliverySnapshots.set(d.id, data);
+
+        const row: DeliveryRecord = {
           id: d.id,
           ownerId: String(data.ownerId ?? ''),
           code: String(data.code ?? ''),
@@ -1707,6 +2623,30 @@ export function subscribeDeliveries(
           createdAt: data.createdAt,
           updatedAt: data.updatedAt,
         };
+
+        if (
+          data.status === 'em_distribuicao' ||
+          data.status === 'entrega_parcial'
+        ) {
+          const updatedAtMarker = isRealFirestoreTimestamp(data.updatedAt)
+            ? maskDiagnosticValue('updatedAt', data.updatedAt)
+            : String(data.updatedAt ?? '');
+          const diagKey = `${d.id}::${String(data.status)}::${updatedAtMarker}`;
+          if (!loggedLoadedDeliveryDiags.has(diagKey)) {
+            loggedLoadedDeliveryDiags.add(diagKey);
+            const loadedReport = diagnoseDeliveryAgainstRules(
+              d.id,
+              'subscribeDeliveries',
+              'loaded_active_doc_audit',
+              data,
+              row,
+              null
+            );
+            console.info('[Stage5.3-LoadedDeliveryDiag]', loadedReport);
+          }
+        }
+
+        return row;
       });
       rows.sort((a, b) => {
         const dateCmp = b.orderDate.localeCompare(a.orderDate);
@@ -1807,7 +2747,8 @@ export async function createDeliveryWithItems(
 
   const totalDispatchedQty =
     Math.round(
-      activeLines.reduce((s, l) => s + l.remainingToDistributeQty, 0) * 100
+      activeLines.reduce((sum, line) => sum + line.remainingToDistributeQty, 0) *
+        100
     ) / 100;
 
   const deliveryId = generateSafeDocId('dist');
@@ -1821,102 +2762,128 @@ export async function createDeliveryWithItems(
     ? `${nowIso} · Distribuição iniciada por ${cleanOp} · Distribuidor: ${clean.distributorName} · Guia ${summary.note.code}`
     : `${nowIso} · Distribuição preparada por ${cleanOp} · Distribuidor: ${clean.distributorName} · Guia ${summary.note.code}`;
 
-  try {
-    await setDoc(doc(db, 'deliveries', deliveryId), {
-      ownerId,
-      code: clean.code,
-      deliveryNoteId: summary.note.id,
-      deliveryNoteCode: summary.note.code.slice(0, 32),
-      orderId: summary.note.orderId,
-      orderCode: summary.note.orderCode.slice(0, 32),
-      clientId: summary.note.clientId,
-      clientCode: summary.note.clientCode.slice(0, 32),
-      clientName: summary.note.clientName.slice(0, 120),
-      clientContact: summary.clientContact.slice(0, 60),
-      clientAddress: summary.note.clientAddress.slice(0, 200),
-      clientZone: summary.note.clientZone.slice(0, 60),
-      route: summary.note.route.slice(0, 60),
-      orderDate: summary.note.orderDate,
-      shift: summary.note.shift,
-      distributorId: clean.distributorId,
-      distributorName: clean.distributorName,
-      status: initialStatus,
-      departedAt: clean.startImmediately ? clean.departedAt : clean.departedAt || '',
-      deliveredAt: '',
-      receivedBy: '',
-      notes: clean.notes,
-      hasDivergence: false,
-      divergenceSummary: '',
-      overLimitAuthorized: false,
-      overLimitJustification: '',
-      interruptionReason: '',
-      itemCount: activeLines.length,
-      totalDispatchedQty,
-      totalDeliveredQty: 0,
-      totalPendingQty: totalDispatchedQty,
-      correctionCount: 0,
-      lastCorrectedBy: '',
-      lastCorrectedAt: '',
-      lastCorrectionReason: '',
-      auditTrail: [auditEntry],
-      isTestData: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, deliveryPath);
-  }
+  const deliveryPayload = {
+    ownerId,
+    code: clean.code,
+    deliveryNoteId: summary.note.id,
+    deliveryNoteCode: summary.note.code.slice(0, 32),
+    orderId: summary.note.orderId,
+    orderCode: summary.note.orderCode.slice(0, 32),
+    clientId: summary.note.clientId,
+    clientCode: summary.note.clientCode.slice(0, 32),
+    clientName: summary.note.clientName.slice(0, 120),
+    clientContact: summary.clientContact.slice(0, 60),
+    clientAddress: summary.note.clientAddress.slice(0, 200),
+    clientZone: summary.note.clientZone.slice(0, 60),
+    route: summary.note.route.slice(0, 60),
+    orderDate: summary.note.orderDate,
+    shift: summary.note.shift,
+    distributorId: clean.distributorId,
+    distributorName: clean.distributorName,
+    status: initialStatus,
+    departedAt: clean.startImmediately ? clean.departedAt : clean.departedAt || '',
+    deliveredAt: '',
+    receivedBy: '',
+    notes: clean.notes,
+    hasDivergence: false,
+    divergenceSummary: '',
+    overLimitAuthorized: false,
+    overLimitJustification: '',
+    interruptionReason: '',
+    itemCount: activeLines.length,
+    totalDispatchedQty,
+    totalDeliveredQty: 0,
+    totalPendingQty: totalDispatchedQty,
+    correctionCount: 0,
+    lastCorrectedBy: '',
+    lastCorrectedAt: '',
+    lastCorrectionReason: '',
+    auditTrail: [auditEntry.slice(0, 400)],
+    isTestData: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
 
-  // Write delivery_items in chunks of 2 to respect Firestore batch rule-read limits
-  try {
-    for (let i = 0; i < activeLines.length; i += 2) {
-      const chunk = activeLines.slice(i, i + 2);
+  const buildItemPayload = (
+    line: DeliveryNoteDistributionSummary['lines'][number]
+  ) => ({
+    ownerId,
+    deliveryId,
+    deliveryNoteId: summary.note.id,
+    deliveryNoteItemId: line.deliveryNoteItemId.slice(0, 128),
+    orderId: summary.note.orderId,
+    productId: line.productId,
+    internalCode: line.internalCode.slice(0, 32),
+    primaveraRef: line.primaveraRef.slice(0, 40),
+    productName: line.productName.slice(0, 120),
+    category: line.category,
+    unit: line.unit,
+    dispatchedQty: line.remainingToDistributeQty,
+    deliveredQty: 0,
+    pendingQty: line.remainingToDistributeQty,
+    isRecorded: false,
+    divergenceReason: '',
+    divergenceNotes: '',
+    overLimitAuthorized: false,
+    correctedBy: '',
+    correctedAt: '',
+    correctionReason: '',
+    isTestData: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const shouldAdvanceOrder =
+    clean.startImmediately &&
+    Boolean(linkedOrder) &&
+    linkedOrder?.status === 'pronta_expedicao';
+
+  if (activeLines.length <= 8) {
+    try {
       const batch = writeBatch(db);
-      for (const line of chunk) {
+      batch.set(doc(db, 'deliveries', deliveryId), deliveryPayload);
+      for (const line of activeLines) {
         const itemId = generateSafeDocId('di');
-        batch.set(doc(db, 'delivery_items', itemId), {
-          ownerId,
-          deliveryId,
-          deliveryNoteId: summary.note.id,
-          deliveryNoteItemId: line.deliveryNoteItemId.slice(0, 128),
-          orderId: summary.note.orderId,
-          productId: line.productId,
-          internalCode: line.internalCode.slice(0, 32),
-          primaveraRef: line.primaveraRef.slice(0, 40),
-          productName: line.productName.slice(0, 120),
-          category: line.category,
-          unit: line.unit,
-          dispatchedQty: line.remainingToDistributeQty,
-          deliveredQty: 0,
-          pendingQty: line.remainingToDistributeQty,
-          isRecorded: false,
-          divergenceReason: '',
-          divergenceNotes: '',
-          overLimitAuthorized: false,
-          correctedBy: '',
-          correctedAt: '',
-          correctionReason: '',
-          isTestData: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        batch.set(doc(db, 'delivery_items', itemId), buildItemPayload(line));
       }
       await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, deliveryPath);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'delivery_items');
+  } else {
+    try {
+      await setDoc(doc(db, 'deliveries', deliveryId), deliveryPayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, deliveryPath);
+    }
+
+    try {
+      for (let i = 0; i < activeLines.length; i += 6) {
+        const chunk = activeLines.slice(i, i + 6);
+        const batch = writeBatch(db);
+        for (const line of chunk) {
+          const itemId = generateSafeDocId('di');
+          batch.set(doc(db, 'delivery_items', itemId), buildItemPayload(line));
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'delivery_items');
+    }
   }
 
-  if (
-    clean.startImmediately &&
-    linkedOrder &&
-    linkedOrder.status === 'pronta_expedicao'
-  ) {
-    await transitionOrderStatus(
-      linkedOrder.id,
-      'pronta_expedicao',
-      'em_distribuicao'
-    );
+  if (shouldAdvanceOrder && linkedOrder) {
+    const orderPath = `orders/${linkedOrder.id}`;
+    try {
+      await updateDoc(doc(db, 'orders', linkedOrder.id), {
+        status: 'em_distribuicao' as OrderStatus,
+        hasDivergence: linkedOrder.hasDivergence,
+        divergenceNote: linkedOrder.divergenceNote,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, orderPath);
+    }
   }
 
   return deliveryId;
@@ -1939,9 +2906,7 @@ export async function confirmDeliveryDeparture(
 
   const c = BLUEPRINT_CONSTRAINTS.delivery;
   const cleanDistributor = distributorName.trim().slice(0, c.distributorMax);
-  const cleanId = /^[a-zA-Z0-9_\-]+$/.test(distributorId.trim())
-    ? distributorId.trim().slice(0, 64)
-    : deriveDistributorId(cleanDistributor);
+  const cleanId = resolveDistributorId(distributorId, cleanDistributor);
   const cleanDepartedAt = departedAt.trim().slice(0, 40);
   const cleanNotes = notes.trim().slice(0, c.notesMax);
   const cleanOp = operatorName.trim().slice(0, 120) || cleanDistributor;
@@ -1954,10 +2919,10 @@ export async function confirmDeliveryDeparture(
   }
 
   const nowIso = new Date().toISOString();
-  const nextTrail = [
-    ...delivery.auditTrail.slice(-29),
-    `${nowIso} · Saída confirmada por ${cleanOp} · Distribuidor: ${cleanDistributor} · Hora saída: ${cleanDepartedAt}`,
-  ];
+  const nextTrail = appendAuditTrail(
+    delivery.auditTrail,
+    `${nowIso} · Saída confirmada por ${cleanOp} · Distribuidor: ${cleanDistributor} · Hora saída: ${cleanDepartedAt}`
+  );
 
   const path = `deliveries/${delivery.id}`;
   try {
@@ -1966,7 +2931,7 @@ export async function confirmDeliveryDeparture(
       distributorName: cleanDistributor,
       departedAt: cleanDepartedAt,
       notes: cleanNotes,
-      status: 'em_distribuicao',
+      status: 'em_distribuicao' as DeliveryStatus,
       auditTrail: nextTrail,
       updatedAt: serverTimestamp(),
     });
@@ -1975,487 +2940,141 @@ export async function confirmDeliveryDeparture(
   }
 
   if (linkedOrder && linkedOrder.status === 'pronta_expedicao') {
-    await transitionOrderStatus(
-      linkedOrder.id,
-      'pronta_expedicao',
-      'em_distribuicao'
-    );
-  }
-}
-
-const EXPECTED_DELIVERY_KEYS = [
-  'ownerId',
-  'code',
-  'deliveryNoteId',
-  'deliveryNoteCode',
-  'orderId',
-  'orderCode',
-  'clientId',
-  'clientCode',
-  'clientName',
-  'clientContact',
-  'clientAddress',
-  'clientZone',
-  'route',
-  'orderDate',
-  'shift',
-  'distributorId',
-  'distributorName',
-  'status',
-  'departedAt',
-  'deliveredAt',
-  'receivedBy',
-  'notes',
-  'hasDivergence',
-  'divergenceSummary',
-  'overLimitAuthorized',
-  'overLimitJustification',
-  'interruptionReason',
-  'itemCount',
-  'totalDispatchedQty',
-  'totalDeliveredQty',
-  'totalPendingQty',
-  'correctionCount',
-  'lastCorrectedBy',
-  'lastCorrectedAt',
-  'lastCorrectionReason',
-  'auditTrail',
-  'isTestData',
-  'createdAt',
-  'updatedAt',
-] as const;
-
-const ALLOWED_ACTION2_KEYS = new Set([
-  'distributorId',
-  'distributorName',
-  'status',
-  'deliveredAt',
-  'receivedBy',
-  'notes',
-  'hasDivergence',
-  'divergenceSummary',
-  'overLimitAuthorized',
-  'overLimitJustification',
-  'totalDeliveredQty',
-  'totalPendingQty',
-  'auditTrail',
-  'updatedAt',
-]);
-
-function safeStringifyForDiag(value: unknown): string {
-  const seen = new WeakSet<object>();
-  return JSON.stringify(
-    value,
-    (_key, v) => {
-      if (typeof v === 'bigint') return `BigInt(${v.toString()})`;
-      if (typeof v === 'function') return '[Function]';
-      if (v instanceof Error) {
-        return {
-          name: v.name,
-          message: v.message,
-          code: (v as Error & {code?: unknown}).code ?? null,
-        };
-      }
-      if (v && typeof v === 'object') {
-        if (seen.has(v)) return '[Circular]';
-        seen.add(v);
-        const maybeTs = v as {
-          toDate?: () => Date;
-          seconds?: number;
-          nanoseconds?: number;
-          _methodName?: string;
-        };
-        if (typeof maybeTs.toDate === 'function') {
-          try {
-            return `FirestoreTimestamp(${maybeTs.toDate().toISOString()})`;
-          } catch {
-            return 'FirestoreTimestamp(invalid)';
-          }
-        }
-        if (typeof maybeTs._methodName === 'string') {
-          return `FieldValue(${maybeTs._methodName})`;
-        }
-      }
-      return v;
-    },
-    2
-  );
-}
-
-function describeFieldType(v: unknown): string {
-  if (v === null) return 'null';
-  if (v === undefined) return 'undefined';
-  if (Array.isArray(v)) return `array(${v.length})`;
-  if (typeof v === 'object') {
-    const maybeTs = v as {toDate?: () => Date; _methodName?: string};
-    if (typeof maybeTs.toDate === 'function') return 'timestamp';
-    if (typeof maybeTs._methodName === 'string') {
-      return `FieldValue(${maybeTs._methodName})`;
-    }
-    return `object(${Object.keys(v as Record<string, unknown>).join(',')})`;
-  }
-  if (typeof v === 'string') return `string(len:${v.length})`;
-  if (typeof v === 'number') {
-    return Number.isNaN(v) ? 'number(NaN)' : `number(${v})`;
-  }
-  return typeof v;
-}
-
-async function buildDeliveryUpdateDevDiagnostics(
-  delivery: DeliveryRecord,
-  updatePayload: Record<string, unknown>,
-  localValidationErrors: Record<string, string | undefined>
-): Promise<{
-  failedRuleChecks: string[];
-  existingDocSummary: Record<string, unknown>;
-  payloadSummary: Record<string, unknown>;
-  missingKeys: string[];
-  extraKeys: string[];
-  disallowedChangedKeys: string[];
-  ruleChecks: Record<string, boolean>;
-  fullReport: Record<string, unknown>;
-}> {
-  let rawExisting: Record<string, unknown> | null = null;
-  let rawReadSource = 'none';
-  let rawReadError: string | null = null;
-  try {
-    const snap = await getDocFromServer(doc(db, 'deliveries', delivery.id));
-    rawReadSource = snap.exists() ? 'server' : 'server_missing';
-    if (snap.exists()) {
-      rawExisting = snap.data() as Record<string, unknown>;
-    }
-  } catch (serverErr) {
-    rawReadError =
-      serverErr instanceof Error ? serverErr.message : String(serverErr);
+    const orderPath = `orders/${linkedOrder.id}`;
     try {
-      const snap = await getDoc(doc(db, 'deliveries', delivery.id));
-      rawReadSource = snap.exists() ? 'cache' : 'cache_missing';
-      if (snap.exists()) {
-        rawExisting = snap.data() as Record<string, unknown>;
-      }
-    } catch (cacheErr) {
-      rawReadSource = 'read_error';
-      rawReadError =
-        cacheErr instanceof Error ? cacheErr.message : String(cacheErr);
+      await updateDoc(doc(db, 'orders', linkedOrder.id), {
+        status: 'em_distribuicao' as OrderStatus,
+        hasDivergence: linkedOrder.hasDivergence,
+        divergenceNote: linkedOrder.divergenceNote,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, orderPath);
     }
   }
+}
 
-  const base = rawExisting ?? {
-    ownerId: delivery.ownerId,
-    code: delivery.code,
-    deliveryNoteId: delivery.deliveryNoteId,
-    deliveryNoteCode: delivery.deliveryNoteCode,
-    orderId: delivery.orderId,
-    orderCode: delivery.orderCode,
-    clientId: delivery.clientId,
-    clientCode: delivery.clientCode,
-    clientName: delivery.clientName,
-    clientContact: delivery.clientContact,
-    clientAddress: delivery.clientAddress,
-    clientZone: delivery.clientZone,
-    route: delivery.route,
-    orderDate: delivery.orderDate,
-    shift: delivery.shift,
-    distributorId: delivery.distributorId,
-    distributorName: delivery.distributorName,
-    status: delivery.status,
-    departedAt: delivery.departedAt,
-    deliveredAt: delivery.deliveredAt,
-    receivedBy: delivery.receivedBy,
-    notes: delivery.notes,
-    hasDivergence: delivery.hasDivergence,
-    divergenceSummary: delivery.divergenceSummary,
-    overLimitAuthorized: delivery.overLimitAuthorized,
-    overLimitJustification: delivery.overLimitJustification,
-    interruptionReason: delivery.interruptionReason,
-    itemCount: delivery.itemCount,
-    totalDispatchedQty: delivery.totalDispatchedQty,
-    totalDeliveredQty: delivery.totalDeliveredQty,
-    totalPendingQty: delivery.totalPendingQty,
-    correctionCount: delivery.correctionCount,
-    lastCorrectedBy: delivery.lastCorrectedBy,
-    lastCorrectedAt: delivery.lastCorrectedAt,
-    lastCorrectionReason: delivery.lastCorrectionReason,
-    auditTrail: delivery.auditTrail,
-    isTestData: delivery.isTestData,
-    createdAt: delivery.createdAt,
-    updatedAt: delivery.updatedAt,
-  };
+interface PreparedItemPatch {
+  existing: DeliveryItemRecord;
+  deliveredQty: number;
+  pendingQty: number;
+  isRecorded: boolean;
+  divergenceReason: '' | DeliveryDivergenceReason;
+  divergenceNotes: string;
+  overLimitAuthorized: boolean;
+}
 
-  const merged: Record<string, unknown> = {...base, ...updatePayload};
-  const existingKeys = Object.keys(base);
-  const mergedKeys = Object.keys(merged);
-  const existingMissingKeys = EXPECTED_DELIVERY_KEYS.filter(
-    (k) => !(k in base)
-  );
-  const existingExtraKeys = existingKeys.filter(
-    (k) => !(EXPECTED_DELIVERY_KEYS as readonly string[]).includes(k)
-  );
-  const missingKeys = EXPECTED_DELIVERY_KEYS.filter((k) => !(k in merged));
-  const extraKeys = mergedKeys.filter(
-    (k) => !(EXPECTED_DELIVERY_KEYS as readonly string[]).includes(k)
-  );
-  const changedKeys = Object.keys(updatePayload).filter(
-    (k) =>
-      k === 'updatedAt' ||
-      safeStringifyForDiag(base[k]) !== safeStringifyForDiag(updatePayload[k])
-  );
-  const disallowedChangedKeys = changedKeys.filter(
-    (k) => !ALLOWED_ACTION2_KEYS.has(k)
-  );
+function computeChangedDeliveryItems(
+  allDeliveryItems: DeliveryItemRecord[],
+  rawLines: DeliveryOutcomeInput['lines'],
+  mode: 'parcial' | 'concluir'
+): PreparedItemPatch[] {
+  const c = BLUEPRINT_CONSTRAINTS.delivery;
+  const lineById = new Map(rawLines.map((l) => [l.itemId, l]));
 
-  const immutableKeys = [
-    'ownerId',
-    'code',
-    'deliveryNoteId',
-    'orderId',
-    'clientId',
-    'createdAt',
-    'isTestData',
-  ] as const;
-  const immutableTamperedKeys = immutableKeys.filter(
-    (k) =>
-      k in updatePayload &&
-      safeStringifyForDiag(updatePayload[k]) !== safeStringifyForDiag(base[k])
+  return allDeliveryItems
+    .map((existing) => {
+      const patch = lineById.get(existing.id);
+      if (!patch) return null;
+
+      const deliveredQty = normalizeProductionQty(
+        patch.deliveredQty,
+        existing.unit
+      );
+      const isRecorded = mode === 'concluir' || patch.isRecorded;
+      const pendingQty = isRecorded
+        ? computePendingQty(existing.dispatchedQty, deliveredQty)
+        : existing.dispatchedQty;
+      const divergenceReason =
+        isRecorded && deliveredQty < existing.dispatchedQty
+          ? patch.divergenceReason
+          : '';
+      const divergenceNotes = patch.divergenceNotes
+        .trim()
+        .slice(0, c.itemNotesMax);
+      const overLimitAuthorized =
+        deliveredQty > existing.dispatchedQty || patch.overLimitAuthorized;
+
+      const changed =
+        deliveredQty !== existing.deliveredQty ||
+        pendingQty !== existing.pendingQty ||
+        isRecorded !== existing.isRecorded ||
+        divergenceReason !== existing.divergenceReason ||
+        divergenceNotes !== existing.divergenceNotes ||
+        overLimitAuthorized !== existing.overLimitAuthorized;
+
+      if (!changed) return null;
+      return {
+        existing,
+        deliveredQty,
+        pendingQty,
+        isRecorded,
+        divergenceReason,
+        divergenceNotes,
+        overLimitAuthorized,
+      };
+    })
+    .filter((item): item is PreparedItemPatch => item !== null);
+}
+
+function resolveOrderConclusionPlan(
+  delivery: DeliveryRecord,
+  outcomeStatus: DeliveryStatus,
+  hasDivergence: boolean,
+  divergenceSummary: string,
+  linkedOrder: OrderRecord | null | undefined,
+  allOrderNotes: DeliveryNoteRecord[],
+  allOrderDeliveries: DeliveryRecord[]
+): {
+  shouldUpdate: boolean;
+  targetStatus: OrderStatus;
+  hasDivergence: boolean;
+  divergenceNote: string;
+} | null {
+  if (
+    !linkedOrder ||
+    !isDeliveryConcluded(outcomeStatus) ||
+    (linkedOrder.status !== 'em_distribuicao' &&
+      linkedOrder.status !== 'pronta_expedicao')
+  ) {
+    return null;
+  }
+
+  const activeOrderNotes = allOrderNotes.filter(
+    (n) => n.orderId === linkedOrder.id && n.status === 'emitida'
   );
-
-  const existingTrail = Array.isArray(base.auditTrail) ? base.auditTrail : [];
-  const incomingTrail = Array.isArray(merged.auditTrail)
-    ? merged.auditTrail
-    : [];
-
-  const strLen = (v: unknown) =>
-    typeof v === 'string' ? [...v].length : -1;
-  const isNum = (v: unknown): v is number =>
-    typeof v === 'number' && Number.isFinite(v);
-  const isValidIdStr = (v: unknown) =>
-    typeof v === 'string' &&
-    [...v].length >= 1 &&
-    [...v].length <= 128 &&
-    /^[a-zA-Z0-9_\-]+$/.test(v);
-  const isFirestoreTimestamp = (v: unknown) =>
-    Boolean(
-      v &&
-        typeof v === 'object' &&
-        typeof (v as {toDate?: unknown}).toDate === 'function'
+  const allNotesDone = activeOrderNotes.every((n) => {
+    if (n.id === delivery.deliveryNoteId) return true;
+    return allOrderDeliveries.some(
+      (d) => d.deliveryNoteId === n.id && isDeliveryConcluded(d.status)
     );
-  const isServerTimestampSentinel = (v: unknown) =>
-    Boolean(
-      v &&
-        typeof v === 'object' &&
-        (v as {_methodName?: unknown})._methodName === 'serverTimestamp'
+  });
+
+  if (!allNotesDone) {
+    return null;
+  }
+
+  const anyOrderDivergence =
+    hasDivergence ||
+    activeOrderNotes.some((n) => n.hasDivergence) ||
+    allOrderDeliveries.some(
+      (d) =>
+        d.orderId === linkedOrder.id &&
+        d.id !== delivery.id &&
+        d.status !== 'distribuicao_interrompida' &&
+        d.hasDivergence
     );
-
-  const ruleChecks: Record<string, boolean> = {
-    rawServerReadConfirmed: rawReadSource === 'server',
-    authSignedIn: Boolean(auth.currentUser),
-    authEmailVerified: auth.currentUser?.emailVerified === true,
-    deliveryIdValid: isValidIdStr(delivery.id),
-    ownerMatchesAuth:
-      Boolean(auth.currentUser?.uid) &&
-      isValidIdStr(merged.ownerId) &&
-      base.ownerId === auth.currentUser?.uid &&
-      merged.ownerId === auth.currentUser?.uid,
-    existingStatusActive:
-      base.status === 'em_distribuicao' || base.status === 'entrega_parcial',
-    existingNotInterrupted: base.status !== 'distribuicao_interrompida',
-    statusInEnum:
-      merged.status === 'preparacao' ||
-      merged.status === 'em_distribuicao' ||
-      merged.status === 'entrega_parcial' ||
-      merged.status === 'entregue' ||
-      merged.status === 'entregue_com_divergencia' ||
-      merged.status === 'distribuicao_interrompida',
-    immutableFieldsPreserved: immutableTamperedKeys.length === 0,
-    hasAll39Keys: missingKeys.length === 0,
-    hasOnly39Keys: extraKeys.length === 0,
-    codeValid:
-      typeof merged.code === 'string' &&
-      [...merged.code].length >= 2 &&
-      [...merged.code].length <= 32 &&
-      /^[A-Z0-9\-_]+$/.test(merged.code),
-    foreignIdsValid:
-      isValidIdStr(merged.deliveryNoteId) &&
-      isValidIdStr(merged.orderId) &&
-      isValidIdStr(merged.clientId) &&
-      isValidIdStr(merged.distributorId),
-    codeStringsValid:
-      strLen(merged.deliveryNoteCode) >= 2 &&
-      strLen(merged.deliveryNoteCode) <= 32 &&
-      strLen(merged.orderCode) >= 2 &&
-      strLen(merged.orderCode) <= 32 &&
-      strLen(merged.clientCode) >= 0 &&
-      strLen(merged.clientCode) <= 32,
-    clientFieldsValid:
-      strLen(merged.clientName) >= 2 &&
-      strLen(merged.clientName) <= 120 &&
-      strLen(merged.clientContact) >= 0 &&
-      strLen(merged.clientContact) <= 60 &&
-      strLen(merged.clientAddress) >= 0 &&
-      strLen(merged.clientAddress) <= 200 &&
-      strLen(merged.clientZone) >= 0 &&
-      strLen(merged.clientZone) <= 60 &&
-      strLen(merged.route) >= 2 &&
-      strLen(merged.route) <= 60,
-    orderDateAndShiftValid:
-      typeof merged.orderDate === 'string' &&
-      [...merged.orderDate].length === 10 &&
-      /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(merged.orderDate) &&
-      (merged.shift === 'manha' || merged.shift === 'tarde'),
-    distributorNameValid:
-      strLen(merged.distributorName) >= 2 &&
-      strLen(merged.distributorName) <= 120,
-    textLengthsValid:
-      strLen(merged.departedAt) >= 0 &&
-      strLen(merged.departedAt) <= 40 &&
-      strLen(merged.deliveredAt) >= 0 &&
-      strLen(merged.deliveredAt) <= 40 &&
-      strLen(merged.receivedBy) >= 0 &&
-      strLen(merged.receivedBy) <= 120 &&
-      strLen(merged.notes) >= 0 &&
-      strLen(merged.notes) <= 500 &&
-      strLen(merged.divergenceSummary) >= 0 &&
-      strLen(merged.divergenceSummary) <= 300 &&
-      strLen(merged.overLimitJustification) >= 0 &&
-      strLen(merged.overLimitJustification) <= 300 &&
-      strLen(merged.interruptionReason) >= 0 &&
-      strLen(merged.interruptionReason) <= 300 &&
-      strLen(merged.lastCorrectedBy) >= 0 &&
-      strLen(merged.lastCorrectedBy) <= 120 &&
-      strLen(merged.lastCorrectedAt) >= 0 &&
-      strLen(merged.lastCorrectedAt) <= 40 &&
-      strLen(merged.lastCorrectionReason) >= 0 &&
-      strLen(merged.lastCorrectionReason) <= 300,
-    overLimitRuleValid:
-      typeof merged.overLimitAuthorized === 'boolean' &&
-      (!merged.overLimitAuthorized ||
-        strLen(merged.overLimitJustification) >= 5),
-    numericTotalsValid:
-      isNum(merged.itemCount) &&
-      merged.itemCount >= 1 &&
-      merged.itemCount <= 500 &&
-      isNum(merged.totalDispatchedQty) &&
-      merged.totalDispatchedQty > 0 &&
-      merged.totalDispatchedQty <= 10000000 &&
-      isNum(merged.totalDeliveredQty) &&
-      merged.totalDeliveredQty >= 0 &&
-      merged.totalDeliveredQty <= 10000000 &&
-      (merged.totalDeliveredQty <= merged.totalDispatchedQty ||
-        merged.overLimitAuthorized === true) &&
-      isNum(merged.totalPendingQty) &&
-      merged.totalPendingQty >= 0 &&
-      merged.totalPendingQty <= 10000000 &&
-      isNum(merged.correctionCount) &&
-      merged.correctionCount >= 0 &&
-      merged.correctionCount <= 100,
-    timestampsAndBooleansValid:
-      typeof merged.hasDivergence === 'boolean' &&
-      typeof merged.isTestData === 'boolean' &&
-      isFirestoreTimestamp(base.createdAt) &&
-      isServerTimestampSentinel(updatePayload.updatedAt),
-    auditTrailValid:
-      Array.isArray(base.auditTrail) &&
-      Array.isArray(merged.auditTrail) &&
-      incomingTrail.length >= 1 &&
-      incomingTrail.length <= 30 &&
-      typeof incomingTrail[0] === 'string' &&
-      ((existingTrail.length < 30 &&
-        incomingTrail.length > existingTrail.length) ||
-        (existingTrail.length === 30 &&
-          incomingTrail.length === 30 &&
-          JSON.stringify(incomingTrail) !== JSON.stringify(existingTrail))),
-    conclusionRuleValid:
-      merged.status === 'entrega_parcial'
-        ? strLen(merged.deliveredAt) >= 10
-        : strLen(merged.deliveredAt) >= 10 &&
-          strLen(merged.receivedBy) >= 2 &&
-          ((merged.status === 'entregue' &&
-            merged.hasDivergence === false &&
-            merged.totalPendingQty === 0 &&
-            merged.overLimitAuthorized === false) ||
-            (merged.status === 'entregue_com_divergencia' &&
-              merged.hasDivergence === true &&
-              strLen(merged.divergenceSummary) >= 3)),
-    affectedKeysAllowed: disallowedChangedKeys.length === 0,
-  };
-
-  const failedRuleChecks = Object.entries(ruleChecks)
-    .filter(([, ok]) => !ok)
-    .map(([name]) => name);
-
-  const existingFieldTypes = Object.fromEntries(
-    existingKeys.map((k) => [k, describeFieldType(base[k])])
-  );
-  const payloadTypes = Object.fromEntries(
-    Object.entries(updatePayload).map(([k, v]) => [k, describeFieldType(v)])
-  );
-
-  const existingDocSummary: Record<string, unknown> = {
-    rawReadSource,
-    rawReadError,
-    expectedKeyCount: EXPECTED_DELIVERY_KEYS.length,
-    actualKeyCount: existingKeys.length,
-    existingMissingKeys,
-    existingExtraKeys,
-    statusBefore: base.status,
-    shift: base.shift,
-    orderDate: base.orderDate,
-    itemCount: base.itemCount,
-    totalDispatchedQty: base.totalDispatchedQty,
-    totalDeliveredQty: base.totalDeliveredQty,
-    totalPendingQty: base.totalPendingQty,
-    overLimitAuthorized: base.overLimitAuthorized,
-    correctionCount: base.correctionCount,
-    isTestData: base.isTestData,
-    createdAtType: describeFieldType(base.createdAt),
-    updatedAtType: describeFieldType(base.updatedAt),
-    auditTrailLength: existingTrail.length,
-    auditTrailElementTypes: existingTrail.map((e) => typeof e),
-    existingFieldTypes,
-  };
-
-  const payloadSummary: Record<string, unknown> = {
-    sentKeyCount: Object.keys(updatePayload).length,
-    expectedAction2KeyCount: ALLOWED_ACTION2_KEYS.size,
-    statusBefore: base.status,
-    statusAfter: updatePayload.status,
-    hasDivergence: updatePayload.hasDivergence,
-    overLimitAuthorized: updatePayload.overLimitAuthorized,
-    totalDeliveredQty: updatePayload.totalDeliveredQty,
-    totalPendingQty: updatePayload.totalPendingQty,
-    deliveredAtLen: strLen(updatePayload.deliveredAt),
-    receivedByLen: strLen(updatePayload.receivedBy),
-    notesLen: strLen(updatePayload.notes),
-    divergenceSummaryLen: strLen(updatePayload.divergenceSummary),
-    overLimitJustificationLen: strLen(updatePayload.overLimitJustification),
-    auditTrailLengthBefore: existingTrail.length,
-    auditTrailLengthAfter: incomingTrail.length,
-    auditTrailElementTypes: incomingTrail.map((e) => typeof e),
-    updatedAtType: describeFieldType(updatePayload.updatedAt),
-    changedKeys,
-    immutableTamperedKeys,
-    payloadTypes,
-    localValidationErrors,
-  };
 
   return {
-    failedRuleChecks,
-    existingDocSummary,
-    payloadSummary,
-    missingKeys,
-    extraKeys,
-    disallowedChangedKeys,
-    ruleChecks,
-    fullReport: {
-      deliveryId: delivery.id,
-      failedRuleChecks,
-      existingDocSummary,
-      payloadSummary,
-      missingKeys,
-      extraKeys,
-      disallowedChangedKeys,
-      ruleChecks,
-    },
+    shouldUpdate: true,
+    targetStatus: anyOrderDivergence ? 'entregue_com_divergencia' : 'entregue',
+    hasDivergence: anyOrderDivergence,
+    divergenceNote: anyOrderDivergence
+      ? (
+          divergenceSummary ||
+          `Divergência registada na entrega ${delivery.code}`
+        ).slice(0, 250)
+      : '',
   };
 }
 
@@ -2496,17 +3115,18 @@ export async function recordDeliveryOutcome(
   const cleanDistributor = rawInput.distributorName
     .trim()
     .slice(0, c.distributorMax);
-  const cleanDistributorId = /^[a-zA-Z0-9_\-]+$/.test(
-    rawInput.distributorId.trim()
-  )
-    ? rawInput.distributorId.trim().slice(0, 64)
-    : deriveDistributorId(cleanDistributor);
+  const cleanDistributorId = resolveDistributorId(
+    rawInput.distributorId,
+    cleanDistributor
+  );
   const cleanDeliveredAt = rawInput.deliveredAt.trim().slice(0, 40);
   const cleanReceivedBy = rawInput.receivedBy.trim().slice(0, c.receivedByMax);
   const cleanNotes = rawInput.notes.trim().slice(0, c.notesMax);
   const cleanOverLimitAuth =
     Boolean(rawInput.overLimitAuthorized) ||
-    rawInput.lines.some((l) => l.deliveredQty > l.dispatchedQty);
+    rawInput.lines.some(
+      (l) => normalizeProductionQty(l.deliveredQty, l.unit) > l.dispatchedQty
+    );
   const cleanOverLimitJustification = cleanOverLimitAuth
     ? rawInput.overLimitJustification.trim().slice(0, c.justificationMax)
     : '';
@@ -2517,105 +3137,28 @@ export async function recordDeliveryOutcome(
     rawInput.mode
   );
 
-  // Step 1: Update delivery_items in chunks of 2 WHILE parent delivery status is still active
-  const lineById = new Map(rawInput.lines.map((l) => [l.itemId, l]));
-  const itemsToUpdate = allDeliveryItems
-    .map((existing) => {
-      const patch = lineById.get(existing.id);
-      if (!patch) return null;
-      const deliveredQty = normalizeProductionQty(
-        patch.deliveredQty,
-        existing.unit
-      );
-      const isRecorded = rawInput.mode === 'concluir' || patch.isRecorded;
-      const pendingQty = isRecorded
-        ? computePendingQty(existing.dispatchedQty, deliveredQty)
-        : existing.dispatchedQty;
-      const divergenceReason =
-        isRecorded && deliveredQty < existing.dispatchedQty
-          ? patch.divergenceReason
-          : '';
-      const divergenceNotes = patch.divergenceNotes
-        .trim()
-        .slice(0, c.itemNotesMax);
-      const overLimitAuthorized =
-        deliveredQty > existing.dispatchedQty || patch.overLimitAuthorized;
+  if (
+    !Number.isFinite(outcome.totalDeliveredQty) ||
+    !Number.isFinite(outcome.totalPendingQty)
+  ) {
+    throw new Error('Totais de entrega inválidos. Verifique as quantidades.');
+  }
 
-      const changed =
-        deliveredQty !== existing.deliveredQty ||
-        pendingQty !== existing.pendingQty ||
-        isRecorded !== existing.isRecorded ||
-        divergenceReason !== existing.divergenceReason ||
-        divergenceNotes !== existing.divergenceNotes ||
-        overLimitAuthorized !== existing.overLimitAuthorized;
-
-      if (!changed) return null;
-      return {
-        existing,
-        deliveredQty,
-        pendingQty,
-        isRecorded,
-        divergenceReason,
-        divergenceNotes,
-        overLimitAuthorized,
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null);
-
-  if (import.meta.env.DEV) {
-    console.log(
-      '[Stage5-DevDiag][A:delivery_items] Preparando atualização de itens:\n' +
-        safeStringifyForDiag({
-          deliveryId: delivery.id,
-          totalItemsInMemory: allDeliveryItems.length,
-          itemsChangedCount: itemsToUpdate.length,
-          itemsSummary: itemsToUpdate.map((i) => ({
-            id: i.existing.id,
-            dispatchedQty: i.existing.dispatchedQty,
-            deliveredQty: i.deliveredQty,
-            pendingQty: i.pendingQty,
-            isRecorded: i.isRecorded,
-            divergenceReason: i.divergenceReason,
-            overLimitAuthorized: i.overLimitAuthorized,
-          })),
-        })
+  if (
+    outcome.totalDeliveredQty > delivery.totalDispatchedQty &&
+    !cleanOverLimitAuth
+  ) {
+    throw new Error(
+      'O total entregue excede o total expedido na distribuição. Ative a autorização excecional e registe a justificação.'
     );
   }
 
-  try {
-    for (let i = 0; i < itemsToUpdate.length; i += 2) {
-      const chunk = itemsToUpdate.slice(i, i + 2);
-      const batch = writeBatch(db);
-      for (const item of chunk) {
-        batch.update(doc(db, 'delivery_items', item.existing.id), {
-          deliveredQty: item.deliveredQty,
-          pendingQty: item.pendingQty,
-          isRecorded: item.isRecorded,
-          divergenceReason: item.divergenceReason,
-          divergenceNotes: item.divergenceNotes,
-          overLimitAuthorized: item.overLimitAuthorized,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-    }
-    if (import.meta.env.DEV) {
-      console.log(
-        '[Stage5-DevDiag][A:delivery_items] Passo A concluído com sucesso: ' +
-          safeStringifyForDiag({updatedCount: itemsToUpdate.length})
-      );
-    }
-  } catch (error) {
-    if (import.meta.env.DEV) {
-      console.error(
-        '[Stage5-DevDiag][A:delivery_items] Passo A falhou:\n' +
-          safeStringifyForDiag(error)
-      );
-    }
-    handleFirestoreError(error, OperationType.UPDATE, 'delivery_items');
-  }
+  const itemsToUpdate = computeChangedDeliveryItems(
+    allDeliveryItems,
+    rawInput.lines,
+    rawInput.mode
+  );
 
-  // Step 2: Update parent delivery header
   const nowIso = new Date().toISOString();
   const cleanOp = operatorName.trim().slice(0, 120) || cleanDistributor;
   const actionLabel =
@@ -2624,10 +3167,11 @@ export async function recordDeliveryOutcome(
       : outcome.status === 'entregue_com_divergencia'
         ? 'Entrega concluída com divergência'
         : 'Entrega concluída sem divergências';
-  const nextTrail = [
-    ...delivery.auditTrail.slice(-29),
-    `${nowIso} · ${actionLabel} por ${cleanOp} · Entregue: ${outcome.totalDeliveredQty} · Recebido por: ${cleanReceivedBy || 'Pendente'}`,
-  ];
+
+  const nextTrail = appendAuditTrail(
+    delivery.auditTrail,
+    `${nowIso} · ${actionLabel} por ${cleanOp} · Entregue: ${outcome.totalDeliveredQty} · Recebido por: ${cleanReceivedBy || 'Pendente'}`
+  );
 
   const deliveryUpdatePayload = {
     distributorId: cleanDistributorId,
@@ -2646,209 +3190,126 @@ export async function recordDeliveryOutcome(
     updatedAt: serverTimestamp(),
   };
 
-  let devDiagnostics: Awaited<
-    ReturnType<typeof buildDeliveryUpdateDevDiagnostics>
-  > | null = null;
-  if (import.meta.env.DEV) {
-    devDiagnostics = await buildDeliveryUpdateDevDiagnostics(
-      delivery,
-      deliveryUpdatePayload,
-      errs
-    );
-    console.log(
-      '[Stage5-DevDiag][B:deliveries] Diagnóstico pré-escrita (completo):'
-    );
-    console.log(
-      '[Stage5-DevDiag][B:deliveries] 1. failedRuleChecks:\n' +
-        safeStringifyForDiag(devDiagnostics.failedRuleChecks)
-    );
-    console.log(
-      '[Stage5-DevDiag][B:deliveries] 2. existingDocSummary:\n' +
-        safeStringifyForDiag(devDiagnostics.existingDocSummary)
-    );
-    console.log(
-      '[Stage5-DevDiag][B:deliveries] 3. payloadSummary:\n' +
-        safeStringifyForDiag(devDiagnostics.payloadSummary)
-    );
-    console.log(
-      '[Stage5-DevDiag][B:deliveries] 4. missingKeys:\n' +
-        safeStringifyForDiag(devDiagnostics.missingKeys)
-    );
-    console.log(
-      '[Stage5-DevDiag][B:deliveries] 5. extraKeys:\n' +
-        safeStringifyForDiag(devDiagnostics.extraKeys)
-    );
-    console.log(
-      '[Stage5-DevDiag][B:deliveries] 6. disallowedChangedKeys:\n' +
-        safeStringifyForDiag(devDiagnostics.disallowedChangedKeys)
-    );
-    console.log(
-      '[Stage5-DevDiag][B:deliveries] 7. ruleChecks:\n' +
-        safeStringifyForDiag(devDiagnostics.ruleChecks)
-    );
-    console.dir(devDiagnostics.fullReport, {depth: null});
-  }
+  const orderPlan = resolveOrderConclusionPlan(
+    delivery,
+    outcome.status,
+    outcome.hasDivergence,
+    outcome.divergenceSummary,
+    linkedOrder,
+    allOrderNotes,
+    allOrderDeliveries
+  );
 
   const path = `deliveries/${delivery.id}`;
+
+  const logSafeDiag = async (stepName: string) => {
+    try {
+      const serverSnap = await getDocFromServer(doc(db, 'deliveries', delivery.id));
+      const serverData = serverSnap.exists()
+        ? (serverSnap.data() as Record<string, unknown>)
+        : (rawDeliverySnapshots.get(delivery.id) ?? null);
+      const safeDiag = buildSafeDeliveryRuleDiagnostics(
+        delivery.id,
+        'recordDeliveryOutcome',
+        stepName,
+        serverData,
+        deliveryUpdatePayload,
+        itemsToUpdate.length,
+        delivery
+      );
+      const fullDiag = diagnoseDeliveryAgainstRules(
+        delivery.id,
+        'recordDeliveryOutcome',
+        stepName,
+        serverData,
+        delivery,
+        deliveryUpdatePayload
+      );
+      console.error('[Stage5-SafeDiag]', safeDiag);
+      console.error('[Stage5.3-FullDiag]', fullDiag);
+    } catch {
+      const cachedRaw = rawDeliverySnapshots.get(delivery.id) ?? null;
+      const fallbackDiag = cachedRaw
+        ? diagnoseDeliveryAgainstRules(
+            delivery.id,
+            'recordDeliveryOutcome',
+            stepName,
+            cachedRaw,
+            delivery,
+            deliveryUpdatePayload
+          )
+        : null;
+      console.error('[Stage5-SafeDiag]', {
+        deliveryId: delivery.id,
+        operation: 'recordDeliveryOutcome',
+        step: stepName,
+        failedRuleGroups: ['diagnostic_server_read_failed'],
+        fallbackDiag,
+      });
+    }
+  };
+
+  if (itemsToUpdate.length > 0) {
+    try {
+      for (let i = 0; i < itemsToUpdate.length; i += 10) {
+        const chunk = itemsToUpdate.slice(i, i + 10);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'delivery_items', item.existing.id), {
+            deliveredQty: item.deliveredQty,
+            pendingQty: item.pendingQty,
+            isRecorded: item.isRecorded,
+            divergenceReason: item.divergenceReason,
+            divergenceNotes: item.divergenceNotes,
+            overLimitAuthorized: item.overLimitAuthorized,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      console.error('[Stage5-SafeDiag]', {
+        deliveryId: delivery.id,
+        operation: 'recordDeliveryOutcome',
+        step: 'delivery_items_update',
+        itemsToUpdateCount: itemsToUpdate.length,
+        failedRuleGroups: ['delivery_items_update_failed'],
+      });
+      handleFirestoreError(error, OperationType.UPDATE, 'delivery_items');
+    }
+  }
+
   try {
     await updateDoc(doc(db, 'deliveries', delivery.id), deliveryUpdatePayload);
-    if (import.meta.env.DEV) {
-      console.log(
-        '[Stage5-DevDiag][B:deliveries] Passo B concluído com sucesso: ' +
-          safeStringifyForDiag({path, status: outcome.status})
-      );
-    }
   } catch (error) {
-    if (import.meta.env.DEV) {
-      const exceptionDetails = {
-        path,
-        name: error instanceof Error ? error.name : typeof error,
-        code:
-          error && typeof error === 'object' && 'code' in error
-            ? (error as {code?: unknown}).code
-            : null,
-        message: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack : null,
-      };
-      console.error(
-        '[Stage5-DevDiag][B:deliveries] Passo B falhou — 1. failedRuleChecks:\n' +
-          safeStringifyForDiag(devDiagnostics?.failedRuleChecks ?? [])
-      );
-      console.error(
-        '[Stage5-DevDiag][B:deliveries] Passo B falhou — 2. existingDocSummary:\n' +
-          safeStringifyForDiag(devDiagnostics?.existingDocSummary ?? null)
-      );
-      console.error(
-        '[Stage5-DevDiag][B:deliveries] Passo B falhou — 3. payloadSummary:\n' +
-          safeStringifyForDiag(devDiagnostics?.payloadSummary ?? null)
-      );
-      console.error(
-        '[Stage5-DevDiag][B:deliveries] Passo B falhou — 4. missingKeys:\n' +
-          safeStringifyForDiag(devDiagnostics?.missingKeys ?? [])
-      );
-      console.error(
-        '[Stage5-DevDiag][B:deliveries] Passo B falhou — 5. extraKeys:\n' +
-          safeStringifyForDiag(devDiagnostics?.extraKeys ?? [])
-      );
-      console.error(
-        '[Stage5-DevDiag][B:deliveries] Passo B falhou — 6. disallowedChangedKeys:\n' +
-          safeStringifyForDiag(devDiagnostics?.disallowedChangedKeys ?? [])
-      );
-      console.error(
-        '[Stage5-DevDiag][B:deliveries] Passo B falhou — 7. ruleChecks:\n' +
-          safeStringifyForDiag(devDiagnostics?.ruleChecks ?? null)
-      );
-      console.error(
-        '[Stage5-DevDiag][B:deliveries] Passo B falhou — 8. Exceção Firestore completa:\n' +
-          safeStringifyForDiag(exceptionDetails)
-      );
-      console.error(
-        '[Stage5-DevDiag][B:deliveries] COMPACT:' +
-          JSON.stringify({
-            path,
-            code: exceptionDetails.code,
-            rawServerReadConfirmed:
-              devDiagnostics?.ruleChecks?.rawServerReadConfirmed ?? false,
-            failedRuleChecks: devDiagnostics?.failedRuleChecks ?? [],
-            statusBefore: devDiagnostics?.existingDocSummary?.statusBefore,
-            statusAfter: devDiagnostics?.payloadSummary?.statusAfter,
-            auditBefore: devDiagnostics?.existingDocSummary?.auditTrailLength,
-            auditAfter: devDiagnostics?.payloadSummary?.auditTrailLengthAfter,
-            createdAtType: devDiagnostics?.existingDocSummary?.createdAtType,
-            updatedAtType: devDiagnostics?.payloadSummary?.updatedAtType,
-            correctionCount:
-              devDiagnostics?.existingDocSummary?.correctionCount,
-            totalDispatchedQty:
-              devDiagnostics?.existingDocSummary?.totalDispatchedQty,
-            totalDeliveredQty:
-              devDiagnostics?.payloadSummary?.totalDeliveredQty,
-            totalPendingQty: devDiagnostics?.payloadSummary?.totalPendingQty,
-            receivedByLen: devDiagnostics?.payloadSummary?.receivedByLen,
-            deliveredAtLen: devDiagnostics?.payloadSummary?.deliveredAtLen,
-            changedKeys: devDiagnostics?.payloadSummary?.changedKeys ?? [],
-            disallowedChangedKeys: devDiagnostics?.disallowedChangedKeys ?? [],
-            missingKeys: devDiagnostics?.missingKeys ?? [],
-            extraKeys: devDiagnostics?.extraKeys ?? [],
-            immutableTamperedKeys:
-              devDiagnostics?.payloadSummary?.immutableTamperedKeys ?? [],
-          })
-      );
-      console.dir(
-        {
-          exceptionDetails,
-          ...(devDiagnostics?.fullReport ?? {}),
-        },
-        {depth: null}
-      );
-    }
+    await logSafeDiag('deliveries_update');
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
-  // Step 3: Safely advance linked order when delivery concludes and all active notes of this order are concluded
-  if (
-    linkedOrder &&
-    (linkedOrder.status === 'em_distribuicao' ||
-      linkedOrder.status === 'pronta_expedicao') &&
-    isDeliveryConcluded(outcome.status)
-  ) {
-    const activeOrderNotes = allOrderNotes.filter(
-      (n) => n.orderId === linkedOrder.id && n.status === 'emitida'
-    );
-    const otherActiveNotesDone = activeOrderNotes.every((n) => {
-      if (n.id === delivery.deliveryNoteId) return true;
-      return allOrderDeliveries.some(
-        (d) =>
-          d.deliveryNoteId === n.id &&
-          isDeliveryConcluded(d.status)
-      );
-    });
-
-    if (otherActiveNotesDone) {
-      const anyOrderDivergence =
-        outcome.hasDivergence ||
-        activeOrderNotes.some((n) => n.hasDivergence) ||
-        allOrderDeliveries.some(
-          (d) =>
-            d.orderId === linkedOrder.id &&
-            d.id !== delivery.id &&
-            d.status !== 'distribuicao_interrompida' &&
-            d.hasDivergence
-        );
-      const targetOrderStatus = anyOrderDivergence
-        ? 'entregue_com_divergencia'
-        : 'entregue';
-      if (import.meta.env.DEV) {
-        console.info(
-          '[Stage5-DevDiag][C:orders] Preparando atualização da encomenda:',
-          {
-            orderId: linkedOrder.id,
-            fromStatus: linkedOrder.status,
-            toStatus: targetOrderStatus,
-            hasDivergence: anyOrderDivergence,
-          }
-        );
-      }
+  if (orderPlan && linkedOrder) {
+    const orderPath = `orders/${linkedOrder.id}`;
+    try {
       if (linkedOrder.status === 'pronta_expedicao') {
-        await transitionOrderStatus(
-          linkedOrder.id,
-          'pronta_expedicao',
-          'em_distribuicao'
-        );
+        await updateDoc(doc(db, 'orders', linkedOrder.id), {
+          status: 'em_distribuicao' as OrderStatus,
+          hasDivergence: linkedOrder.hasDivergence,
+          divergenceNote: linkedOrder.divergenceNote,
+          updatedAt: serverTimestamp(),
+        });
       }
-      await transitionOrderStatus(
-        linkedOrder.id,
-        'em_distribuicao',
-        targetOrderStatus,
-        anyOrderDivergence
-          ? outcome.divergenceSummary ||
-              `Divergência registada na entrega ${delivery.code}`
-          : ''
-      );
-      if (import.meta.env.DEV) {
-        console.info(
-          '[Stage5-DevDiag][C:orders] Passo C concluído com sucesso.'
-        );
+      if (
+        linkedOrder.status === 'em_distribuicao' ||
+        linkedOrder.status === 'pronta_expedicao'
+      ) {
+        await updateDoc(doc(db, 'orders', linkedOrder.id), {
+          status: orderPlan.targetStatus,
+          hasDivergence: orderPlan.hasDivergence,
+          divergenceNote: orderPlan.divergenceNote,
+          updatedAt: serverTimestamp(),
+        });
       }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, orderPath);
     }
   }
 
@@ -2868,7 +3329,9 @@ export async function interruptDelivery(
   }
 
   const err = validateDeliveryInterruptionInput(reason);
-  if (err) throw new Error(err);
+  if (err) {
+    throw new Error(err);
+  }
 
   const c = BLUEPRINT_CONSTRAINTS.delivery;
   const cleanReason = reason.trim().slice(0, c.interruptionMax);
@@ -2876,15 +3339,15 @@ export async function interruptDelivery(
   const cleanOp = operatorName.trim().slice(0, 120) || delivery.distributorName;
   const nowIso = new Date().toISOString();
 
-  const nextTrail = [
-    ...delivery.auditTrail.slice(-29),
-    `${nowIso} · Distribuição interrompida por ${cleanOp}: ${cleanReason}`,
-  ];
+  const nextTrail = appendAuditTrail(
+    delivery.auditTrail,
+    `${nowIso} · Distribuição interrompida por ${cleanOp}: ${cleanReason}`
+  );
 
   const path = `deliveries/${delivery.id}`;
   try {
     await updateDoc(doc(db, 'deliveries', delivery.id), {
-      status: 'distribuicao_interrompida',
+      status: 'distribuicao_interrompida' as DeliveryStatus,
       interruptionReason: cleanReason,
       notes: cleanNotes,
       auditTrail: nextTrail,
@@ -2923,7 +3386,9 @@ export async function correctConcludedDelivery(
   const cleanNotes = rawInput.notes.trim().slice(0, c.notesMax);
   const cleanOverLimitAuth =
     Boolean(rawInput.overLimitAuthorized) ||
-    rawInput.lines.some((l) => l.deliveredQty > l.dispatchedQty);
+    rawInput.lines.some(
+      (l) => normalizeProductionQty(l.deliveredQty, l.unit) > l.dispatchedQty
+    );
   const cleanOverLimitJustification = cleanOverLimitAuth
     ? rawInput.overLimitJustification.trim().slice(0, c.justificationMax)
     : '';
@@ -2935,101 +3400,66 @@ export async function correctConcludedDelivery(
     rawInput.mode
   );
 
-  // Step 1: Update changed delivery_items with explicit correction audit metadata BEFORE updating parent
-  const lineById = new Map(rawInput.lines.map((l) => [l.itemId, l]));
-  const itemsToUpdate = allDeliveryItems
-    .map((existing) => {
-      const patch = lineById.get(existing.id);
-      if (!patch) return null;
-      const deliveredQty = normalizeProductionQty(
-        patch.deliveredQty,
-        existing.unit
-      );
-      const isRecorded = rawInput.mode === 'concluir' || patch.isRecorded;
-      const pendingQty = isRecorded
-        ? computePendingQty(existing.dispatchedQty, deliveredQty)
-        : existing.dispatchedQty;
-      const divergenceReason =
-        isRecorded && deliveredQty < existing.dispatchedQty
-          ? patch.divergenceReason
-          : '';
-      const divergenceNotes = patch.divergenceNotes
-        .trim()
-        .slice(0, c.itemNotesMax);
-      const overLimitAuthorized =
-        deliveredQty > existing.dispatchedQty || patch.overLimitAuthorized;
+  const itemsToUpdate = computeChangedDeliveryItems(
+    allDeliveryItems,
+    rawInput.lines,
+    rawInput.mode
+  );
 
-      const changed =
-        deliveredQty !== existing.deliveredQty ||
-        pendingQty !== existing.pendingQty ||
-        isRecorded !== existing.isRecorded ||
-        divergenceReason !== existing.divergenceReason ||
-        divergenceNotes !== existing.divergenceNotes ||
-        overLimitAuthorized !== existing.overLimitAuthorized;
+  const nextTrail = appendAuditTrail(
+    delivery.auditTrail,
+    `${nowIso} · Correção auditada #${delivery.correctionCount + 1} por ${cleanCorrectedBy}: ${cleanCorrectionReason}`
+  );
 
-      if (!changed) return null;
-      return {
-        existing,
-        deliveredQty,
-        pendingQty,
-        isRecorded,
-        divergenceReason,
-        divergenceNotes,
-        overLimitAuthorized,
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null);
-
-  try {
-    for (let i = 0; i < itemsToUpdate.length; i += 2) {
-      const chunk = itemsToUpdate.slice(i, i + 2);
-      const batch = writeBatch(db);
-      for (const item of chunk) {
-        batch.update(doc(db, 'delivery_items', item.existing.id), {
-          deliveredQty: item.deliveredQty,
-          pendingQty: item.pendingQty,
-          isRecorded: item.isRecorded,
-          divergenceReason: item.divergenceReason,
-          divergenceNotes: item.divergenceNotes,
-          overLimitAuthorized: item.overLimitAuthorized,
-          correctedBy: cleanCorrectedBy,
-          correctedAt: nowIso,
-          correctionReason: cleanCorrectionReason,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, 'delivery_items');
-  }
-
-  // Step 2: Update parent delivery incrementing correctionCount and appending to auditTrail
-  const nextTrail = [
-    ...delivery.auditTrail.slice(-29),
-    `${nowIso} · Correção auditada #${delivery.correctionCount + 1} por ${cleanCorrectedBy}: ${cleanCorrectionReason}`,
-  ];
+  const deliveryUpdatePayload = {
+    status: outcome.status,
+    deliveredAt: cleanDeliveredAt,
+    receivedBy: cleanReceivedBy,
+    notes: cleanNotes,
+    hasDivergence: outcome.hasDivergence,
+    divergenceSummary: outcome.divergenceSummary,
+    overLimitAuthorized: cleanOverLimitAuth,
+    overLimitJustification: cleanOverLimitJustification,
+    totalDeliveredQty: outcome.totalDeliveredQty,
+    totalPendingQty: outcome.totalPendingQty,
+    correctionCount: delivery.correctionCount + 1,
+    lastCorrectedBy: cleanCorrectedBy,
+    lastCorrectedAt: nowIso.slice(0, 40),
+    lastCorrectionReason: cleanCorrectionReason,
+    auditTrail: nextTrail,
+    updatedAt: serverTimestamp(),
+  };
 
   const path = `deliveries/${delivery.id}`;
+
+  if (itemsToUpdate.length > 0) {
+    try {
+      for (let i = 0; i < itemsToUpdate.length; i += 10) {
+        const chunk = itemsToUpdate.slice(i, i + 10);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'delivery_items', item.existing.id), {
+            deliveredQty: item.deliveredQty,
+            pendingQty: item.pendingQty,
+            isRecorded: item.isRecorded,
+            divergenceReason: item.divergenceReason,
+            divergenceNotes: item.divergenceNotes,
+            overLimitAuthorized: item.overLimitAuthorized,
+            correctedBy: cleanCorrectedBy,
+            correctedAt: nowIso.slice(0, 40),
+            correctionReason: cleanCorrectionReason,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'delivery_items');
+    }
+  }
+
   try {
-    await updateDoc(doc(db, 'deliveries', delivery.id), {
-      status: outcome.status,
-      deliveredAt: cleanDeliveredAt,
-      receivedBy: cleanReceivedBy,
-      notes: cleanNotes,
-      hasDivergence: outcome.hasDivergence,
-      divergenceSummary: outcome.divergenceSummary,
-      overLimitAuthorized: cleanOverLimitAuth,
-      overLimitJustification: cleanOverLimitJustification,
-      totalDeliveredQty: outcome.totalDeliveredQty,
-      totalPendingQty: outcome.totalPendingQty,
-      correctionCount: delivery.correctionCount + 1,
-      lastCorrectedBy: cleanCorrectedBy,
-      lastCorrectedAt: nowIso,
-      lastCorrectionReason: cleanCorrectionReason,
-      auditTrail: nextTrail,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'deliveries', delivery.id), deliveryUpdatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -3037,7 +3467,1076 @@ export async function correctConcludedDelivery(
   return outcome.status;
 }
 
-export {computeDashboardDeliveryMetrics};
+export {computeDashboardConferenceMetrics, computeDashboardDeliveryMetrics};
+
+// --- Stage 6: Conferência e Devoluções ---
+
+export function subscribeDeliveryConferences(
+  ownerId: string,
+  onData: (conferences: DeliveryConferenceRecord[]) => void
+): Unsubscribe {
+  const path = 'delivery_conferences';
+  const q = query(collection(db, path), where('ownerId', '==', ownerId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows: DeliveryConferenceRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId ?? ''),
+          code: String(data.code ?? ''),
+          deliveryId: String(data.deliveryId ?? ''),
+          deliveryCode: String(data.deliveryCode ?? ''),
+          deliveryNoteId: String(data.deliveryNoteId ?? ''),
+          deliveryNoteCode: String(data.deliveryNoteCode ?? ''),
+          orderId: String(data.orderId ?? ''),
+          orderCode: String(data.orderCode ?? ''),
+          clientId: String(data.clientId ?? ''),
+          clientCode: String(data.clientCode ?? ''),
+          clientName: String(data.clientName ?? ''),
+          route: String(data.route ?? ''),
+          orderDate: String(data.orderDate ?? ''),
+          shift: data.shift === 'tarde' ? 'tarde' : 'manha',
+          distributorName: String(data.distributorName ?? ''),
+          deliveryStatusSnapshot:
+            (data.deliveryStatusSnapshot as DeliveryStatus) ?? 'em_distribuicao',
+          status:
+            (data.status as Exclude<ConferenceStatus, 'pendente'>) ??
+            'em_conferencia',
+          responsibleName: String(data.responsibleName ?? ''),
+          conferredAt: String(data.conferredAt ?? ''),
+          notes: String(data.notes ?? ''),
+          hasDivergence: Boolean(data.hasDivergence),
+          divergenceSummary: String(data.divergenceSummary ?? ''),
+          overLimitAuthorized: Boolean(data.overLimitAuthorized),
+          overLimitJustification: String(data.overLimitJustification ?? ''),
+          itemCount: Number(data.itemCount ?? 0),
+          totalDispatchedQty: Number(data.totalDispatchedQty ?? 0),
+          totalDeliveredQty: Number(data.totalDeliveredQty ?? 0),
+          totalReturnedQty: Number(data.totalReturnedQty ?? 0),
+          totalPendingQty: Number(data.totalPendingQty ?? 0),
+          totalDifferenceQty: Number(data.totalDifferenceQty ?? 0),
+          rectificationCount: Number(data.rectificationCount ?? 0),
+          lastRectifiedBy: String(data.lastRectifiedBy ?? ''),
+          lastRectifiedAt: String(data.lastRectifiedAt ?? ''),
+          lastRectificationReason: String(data.lastRectificationReason ?? ''),
+          auditTrail: Array.isArray(data.auditTrail)
+            ? data.auditTrail.map(String)
+            : [],
+          isTestData: Boolean(data.isTestData),
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt,
+        };
+      });
+      rows.sort((a, b) => {
+        const dateCmp = b.orderDate.localeCompare(a.orderDate);
+        return dateCmp !== 0 ? dateCmp : b.code.localeCompare(a.code, 'pt');
+      });
+      onData(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeDeliveryConferenceItems(
+  ownerId: string,
+  onData: (items: DeliveryConferenceItemRecord[]) => void
+): Unsubscribe {
+  const path = 'delivery_conference_items';
+  const q = query(collection(db, path), where('ownerId', '==', ownerId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows: DeliveryConferenceItemRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId ?? ''),
+          conferenceId: String(data.conferenceId ?? ''),
+          deliveryId: String(data.deliveryId ?? ''),
+          deliveryItemId: String(data.deliveryItemId ?? ''),
+          orderId: String(data.orderId ?? ''),
+          productId: String(data.productId ?? ''),
+          internalCode: String(data.internalCode ?? ''),
+          primaveraRef: String(data.primaveraRef ?? ''),
+          productName: String(data.productName ?? ''),
+          category: data.category,
+          unit: data.unit,
+          dispatchedQty: Number(data.dispatchedQty ?? 0),
+          deliveredQty: Number(data.deliveredQty ?? 0),
+          returnedQty: Number(data.returnedQty ?? 0),
+          pendingQty: Number(data.pendingQty ?? 0),
+          differenceQty: Number(data.differenceQty ?? 0),
+          overLimitAuthorized: Boolean(data.overLimitAuthorized),
+          divergenceReason: (data.divergenceReason ?? '') as
+            | ''
+            | ConferenceDivergenceReason,
+          itemNotes: String(data.itemNotes ?? ''),
+          rectifiedBy: String(data.rectifiedBy ?? ''),
+          rectifiedAt: String(data.rectifiedAt ?? ''),
+          rectificationReason: String(data.rectificationReason ?? ''),
+          isTestData: Boolean(data.isTestData),
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt,
+        };
+      });
+      rows.sort((a, b) => {
+        const catCmp = a.category.localeCompare(b.category, 'pt');
+        return catCmp !== 0
+          ? catCmp
+          : a.internalCode.localeCompare(b.internalCode, 'pt');
+      });
+      onData(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeReturns(
+  ownerId: string,
+  onData: (returns: ReturnRecord[]) => void
+): Unsubscribe {
+  const path = 'returns';
+  const q = query(collection(db, path), where('ownerId', '==', ownerId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows: ReturnRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId ?? ''),
+          code: String(data.code ?? ''),
+          conferenceId: String(data.conferenceId ?? ''),
+          deliveryId: String(data.deliveryId ?? ''),
+          deliveryCode: String(data.deliveryCode ?? ''),
+          deliveryNoteId: String(data.deliveryNoteId ?? ''),
+          deliveryNoteCode: String(data.deliveryNoteCode ?? ''),
+          orderId: String(data.orderId ?? ''),
+          orderCode: String(data.orderCode ?? ''),
+          clientId: String(data.clientId ?? ''),
+          clientCode: String(data.clientCode ?? ''),
+          clientName: String(data.clientName ?? ''),
+          route: String(data.route ?? ''),
+          status: (data.status === 'retificada'
+            ? 'retificada'
+            : 'ativa') as ReturnStatus,
+          reason: (data.reason as ReturnReason) ?? 'cliente_recusou',
+          returnedAt: String(data.returnedAt ?? ''),
+          responsibleName: String(data.responsibleName ?? ''),
+          notes: String(data.notes ?? ''),
+          itemCount: Number(data.itemCount ?? 0),
+          totalReturnedQty: Number(data.totalReturnedQty ?? 0),
+          productSummary: String(data.productSummary ?? ''),
+          rectificationCount: Number(data.rectificationCount ?? 0),
+          lastRectifiedBy: String(data.lastRectifiedBy ?? ''),
+          lastRectifiedAt: String(data.lastRectifiedAt ?? ''),
+          lastRectificationReason: String(data.lastRectificationReason ?? ''),
+          auditTrail: Array.isArray(data.auditTrail)
+            ? data.auditTrail.map(String)
+            : [],
+          isTestData: Boolean(data.isTestData),
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt,
+        };
+      });
+      rows.sort((a, b) => {
+        const dateCmp = b.returnedAt.localeCompare(a.returnedAt);
+        return dateCmp !== 0 ? dateCmp : b.code.localeCompare(a.code, 'pt');
+      });
+      onData(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeReturnItems(
+  ownerId: string,
+  onData: (items: ReturnItemRecord[]) => void
+): Unsubscribe {
+  const path = 'return_items';
+  const q = query(collection(db, path), where('ownerId', '==', ownerId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows: ReturnItemRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId ?? ''),
+          returnId: String(data.returnId ?? ''),
+          deliveryId: String(data.deliveryId ?? ''),
+          deliveryItemId: String(data.deliveryItemId ?? ''),
+          productId: String(data.productId ?? ''),
+          internalCode: String(data.internalCode ?? ''),
+          primaveraRef: String(data.primaveraRef ?? ''),
+          productName: String(data.productName ?? ''),
+          category: data.category,
+          unit: data.unit,
+          dispatchedQty: Number(data.dispatchedQty ?? 0),
+          returnedQty: Number(data.returnedQty ?? 0),
+          reason: (data.reason as ReturnReason) ?? 'cliente_recusou',
+          itemNotes: String(data.itemNotes ?? ''),
+          overLimitAuthorized: Boolean(data.overLimitAuthorized),
+          rectifiedBy: String(data.rectifiedBy ?? ''),
+          rectifiedAt: String(data.rectifiedAt ?? ''),
+          rectificationReason: String(data.rectificationReason ?? ''),
+          isTestData: Boolean(data.isTestData),
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt,
+        };
+      });
+      onData(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+function resolveConferenceOverLimit(rawInput: ConferenceSaveInput): {
+  overLimitAuthorized: boolean;
+  overLimitJustification: string;
+} {
+  const c = BLUEPRINT_CONSTRAINTS.conference;
+  const lineOver = rawInput.lines.some((l) => {
+    const d = normalizeProductionQty(l.deliveredQty, l.unit);
+    const r = normalizeProductionQty(l.returnedQty, l.unit);
+    return (
+      d > l.dispatchedQty ||
+      r > l.dispatchedQty ||
+      Math.round((d + r) * 100) / 100 > l.dispatchedQty ||
+      l.overLimitAuthorized
+    );
+  });
+  const overLimitAuthorized = Boolean(rawInput.overLimitAuthorized) || lineOver;
+  return {
+    overLimitAuthorized,
+    overLimitJustification: overLimitAuthorized
+      ? rawInput.overLimitJustification.trim().slice(0, c.justificationMax)
+      : '',
+  };
+}
+
+export async function saveOrConfirmConference(
+  ownerId: string,
+  delivery: DeliveryRecord,
+  existingConference: DeliveryConferenceRecord | null,
+  allConferenceItems: DeliveryConferenceItemRecord[],
+  rawInput: ConferenceSaveInput,
+  mode: 'draft' | 'confirm',
+  existingConferences: DeliveryConferenceRecord[],
+  operatorName: string
+): Promise<{conferenceId: string; status: Exclude<ConferenceStatus, 'pendente'>}> {
+  if (
+    existingConference &&
+    isConferenceConfirmed(existingConference.status)
+  ) {
+    throw new Error(
+      'Esta conferência já foi confirmada. Utilize o procedimento de retificação auditada para alterar quantidades.'
+    );
+  }
+
+  const clean = sanitizeConferenceSaveInput(rawInput);
+  const errs = validateConferenceInput(
+    clean,
+    mode,
+    delivery.status,
+    existingConferences.map((c) => ({id: c.id, code: c.code})),
+    existingConference?.id
+  );
+  const firstErr = Object.values(errs).find(Boolean);
+  if (firstErr) {
+    throw new Error(firstErr);
+  }
+
+  const {overLimitAuthorized, overLimitJustification} =
+    resolveConferenceOverLimit(clean);
+  const outcome = evaluateConferenceOutcome(
+    clean.lines,
+    overLimitAuthorized,
+    mode
+  );
+
+  const nowIso = new Date().toISOString();
+  const cleanOp =
+    operatorName.trim().slice(0, 120) ||
+    clean.responsibleName ||
+    'Operador';
+  const cleanResponsible = clean.responsibleName.slice(0, 120);
+  const cleanConferredAt = clean.conferredAt.slice(0, 40);
+
+  if (!existingConference) {
+    const conferenceId = generateSafeDocId('conf');
+    const confPath = `delivery_conferences/${conferenceId}`;
+    const actionLabel =
+      mode === 'confirm'
+        ? outcome.status === 'com_divergencia'
+          ? 'Conferência confirmada com divergência'
+          : 'Conferência confirmada sem divergências'
+        : 'Rascunho de conferência guardado';
+
+    const auditEntry = `${nowIso} · ${actionLabel} por ${cleanResponsible || cleanOp} · Entregue: ${outcome.totalDeliveredQty} · Devolvido: ${outcome.totalReturnedQty}`.slice(
+      0,
+      400
+    );
+
+    const confPayload = {
+      ownerId,
+      code: clean.code,
+      deliveryId: delivery.id,
+      deliveryCode: delivery.code.slice(0, 32),
+      deliveryNoteId: delivery.deliveryNoteId,
+      deliveryNoteCode: delivery.deliveryNoteCode.slice(0, 32),
+      orderId: delivery.orderId,
+      orderCode: delivery.orderCode.slice(0, 32),
+      clientId: delivery.clientId,
+      clientCode: delivery.clientCode.slice(0, 32),
+      clientName: delivery.clientName.slice(0, 120),
+      route: delivery.route.slice(0, 60),
+      orderDate: delivery.orderDate,
+      shift: delivery.shift,
+      distributorName: delivery.distributorName.slice(0, 120),
+      deliveryStatusSnapshot: delivery.status,
+      status: outcome.status,
+      responsibleName: cleanResponsible,
+      conferredAt: cleanConferredAt,
+      notes: clean.notes,
+      hasDivergence: outcome.hasDivergence,
+      divergenceSummary: outcome.divergenceSummary,
+      overLimitAuthorized,
+      overLimitJustification,
+      itemCount: clean.lines.length,
+      totalDispatchedQty: outcome.totalDispatchedQty,
+      totalDeliveredQty: outcome.totalDeliveredQty,
+      totalReturnedQty: outcome.totalReturnedQty,
+      totalPendingQty: outcome.totalPendingQty,
+      totalDifferenceQty: outcome.totalDifferenceQty,
+      rectificationCount: 0,
+      lastRectifiedBy: '',
+      lastRectifiedAt: '',
+      lastRectificationReason: '',
+      auditTrail: [auditEntry],
+      isTestData: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    const buildItemPayload = (line: ConferenceLineInput) => {
+      const calc = computeConferenceLineQuantities(
+        line.dispatchedQty,
+        line.deliveredQty,
+        line.returnedQty
+      );
+      const lineOver =
+        calc.deliveredQty > calc.dispatchedQty ||
+        calc.returnedQty > calc.dispatchedQty ||
+        Math.round((calc.deliveredQty + calc.returnedQty) * 100) / 100 >
+          calc.dispatchedQty ||
+        line.overLimitAuthorized;
+      return {
+        ownerId,
+        conferenceId,
+        deliveryId: delivery.id,
+        deliveryItemId: line.deliveryItemId.slice(0, 128),
+        orderId: delivery.orderId,
+        productId: line.productId,
+        internalCode: line.internalCode.slice(0, 32),
+        primaveraRef: line.primaveraRef.slice(0, 40),
+        productName: line.productName.slice(0, 120),
+        category: line.category,
+        unit: line.unit,
+        dispatchedQty: calc.dispatchedQty,
+        deliveredQty: calc.deliveredQty,
+        returnedQty: calc.returnedQty,
+        pendingQty: calc.pendingQty,
+        differenceQty: calc.differenceQty,
+        overLimitAuthorized: lineOver,
+        divergenceReason: line.divergenceReason,
+        itemNotes: line.itemNotes,
+        rectifiedBy: '',
+        rectifiedAt: '',
+        rectificationReason: '',
+        isTestData: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+    };
+
+    if (clean.lines.length <= 5) {
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'delivery_conferences', conferenceId), confPayload);
+        for (const line of clean.lines) {
+          const itemId = generateSafeDocId('ci');
+          batch.set(
+            doc(db, 'delivery_conference_items', itemId),
+            buildItemPayload(line)
+          );
+        }
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, confPath);
+      }
+    } else {
+      try {
+        await setDoc(doc(db, 'delivery_conferences', conferenceId), confPayload);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, confPath);
+      }
+      try {
+        for (let i = 0; i < clean.lines.length; i += 5) {
+          const chunk = clean.lines.slice(i, i + 5);
+          const batch = writeBatch(db);
+          for (const line of chunk) {
+            const itemId = generateSafeDocId('ci');
+            batch.set(
+              doc(db, 'delivery_conference_items', itemId),
+              buildItemPayload(line)
+            );
+          }
+          await batch.commit();
+        }
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.CREATE,
+          'delivery_conference_items'
+        );
+      }
+    }
+
+    return {conferenceId, status: outcome.status};
+  }
+
+  // Updating an existing draft conference (`em_conferencia`)
+  const existingByDeliveryItemId = new Map(
+    allConferenceItems.map((it) => [it.deliveryItemId, it])
+  );
+  const existingById = new Map(allConferenceItems.map((it) => [it.id, it]));
+
+  const itemsToUpdate = clean.lines
+    .map((line) => {
+      const existing =
+        (line.conferenceItemId
+          ? existingById.get(line.conferenceItemId)
+          : undefined) ?? existingByDeliveryItemId.get(line.deliveryItemId);
+      if (!existing) return null;
+      const calc = computeConferenceLineQuantities(
+        existing.dispatchedQty,
+        line.deliveredQty,
+        line.returnedQty
+      );
+      const lineOver =
+        calc.deliveredQty > calc.dispatchedQty ||
+        calc.returnedQty > calc.dispatchedQty ||
+        Math.round((calc.deliveredQty + calc.returnedQty) * 100) / 100 >
+          calc.dispatchedQty ||
+        line.overLimitAuthorized;
+      const changed =
+        calc.deliveredQty !== existing.deliveredQty ||
+        calc.returnedQty !== existing.returnedQty ||
+        calc.pendingQty !== existing.pendingQty ||
+        calc.differenceQty !== existing.differenceQty ||
+        lineOver !== existing.overLimitAuthorized ||
+        line.divergenceReason !== existing.divergenceReason ||
+        line.itemNotes !== existing.itemNotes;
+      if (!changed) return null;
+      return {
+        existing,
+        calc,
+        lineOver,
+        divergenceReason: line.divergenceReason,
+        itemNotes: line.itemNotes,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  if (itemsToUpdate.length > 0) {
+    try {
+      for (let i = 0; i < itemsToUpdate.length; i += 6) {
+        const chunk = itemsToUpdate.slice(i, i + 6);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'delivery_conference_items', item.existing.id), {
+            deliveredQty: item.calc.deliveredQty,
+            returnedQty: item.calc.returnedQty,
+            pendingQty: item.calc.pendingQty,
+            differenceQty: item.calc.differenceQty,
+            overLimitAuthorized: item.lineOver,
+            divergenceReason: item.divergenceReason,
+            itemNotes: item.itemNotes,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        'delivery_conference_items'
+      );
+    }
+  }
+
+  const actionLabel =
+    mode === 'confirm'
+      ? outcome.status === 'com_divergencia'
+        ? 'Conferência confirmada com divergência'
+        : 'Conferência confirmada sem divergências'
+      : 'Rascunho de conferência atualizado';
+  const nextTrail = appendAuditTrail(
+    existingConference.auditTrail,
+    `${nowIso} · ${actionLabel} por ${cleanResponsible || cleanOp} · Entregue: ${outcome.totalDeliveredQty} · Devolvido: ${outcome.totalReturnedQty}`
+  );
+
+  const confPath = `delivery_conferences/${existingConference.id}`;
+  const updatePayload: Record<string, unknown> = {
+    deliveryStatusSnapshot: delivery.status,
+    responsibleName: cleanResponsible,
+    conferredAt: cleanConferredAt,
+    notes: clean.notes,
+    hasDivergence: outcome.hasDivergence,
+    divergenceSummary: outcome.divergenceSummary,
+    overLimitAuthorized,
+    overLimitJustification,
+    totalDeliveredQty: outcome.totalDeliveredQty,
+    totalReturnedQty: outcome.totalReturnedQty,
+    totalPendingQty: outcome.totalPendingQty,
+    totalDifferenceQty: outcome.totalDifferenceQty,
+    auditTrail: nextTrail,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (mode === 'confirm') {
+    updatePayload.status = outcome.status;
+  }
+
+  try {
+    await updateDoc(
+      doc(db, 'delivery_conferences', existingConference.id),
+      updatePayload
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, confPath);
+  }
+
+  return {conferenceId: existingConference.id, status: outcome.status};
+}
+
+export async function rectifyDeliveryConference(
+  conference: DeliveryConferenceRecord,
+  allConferenceItems: DeliveryConferenceItemRecord[],
+  delivery: DeliveryRecord,
+  rawInput: ConferenceRectifyInput,
+  existingConferences: DeliveryConferenceRecord[]
+): Promise<Exclude<ConferenceStatus, 'pendente'>> {
+  if (!isConferenceConfirmed(conference.status)) {
+    throw new Error(
+      'Apenas conferências já confirmadas requerem retificação auditada.'
+    );
+  }
+
+  const clean = sanitizeConferenceSaveInput(rawInput);
+  const c = BLUEPRINT_CONSTRAINTS.conference;
+  const cleanRectifiedBy = rawInput.rectifiedBy.trim().slice(0, c.responsibleMax);
+  const cleanRectificationReason = rawInput.rectificationReason
+    .trim()
+    .slice(0, c.justificationMax);
+
+  const errs = validateConferenceRectifyInput(
+    {
+      ...clean,
+      rectifiedBy: cleanRectifiedBy,
+      rectificationReason: cleanRectificationReason,
+    },
+    delivery.status,
+    existingConferences.map((item) => ({id: item.id, code: item.code})),
+    conference.id
+  );
+  const firstErr = Object.values(errs).find(Boolean);
+  if (firstErr) {
+    throw new Error(firstErr);
+  }
+
+  const {overLimitAuthorized, overLimitJustification} =
+    resolveConferenceOverLimit(clean);
+  const outcome = evaluateConferenceOutcome(
+    clean.lines,
+    overLimitAuthorized,
+    'rectify'
+  );
+
+  const nowIso = new Date().toISOString();
+  const existingByDeliveryItemId = new Map(
+    allConferenceItems.map((it) => [it.deliveryItemId, it])
+  );
+  const existingById = new Map(allConferenceItems.map((it) => [it.id, it]));
+
+  const itemsToUpdate = clean.lines
+    .map((line) => {
+      const existing =
+        (line.conferenceItemId
+          ? existingById.get(line.conferenceItemId)
+          : undefined) ?? existingByDeliveryItemId.get(line.deliveryItemId);
+      if (!existing) return null;
+      const calc = computeConferenceLineQuantities(
+        existing.dispatchedQty,
+        line.deliveredQty,
+        line.returnedQty
+      );
+      const lineOver =
+        calc.deliveredQty > calc.dispatchedQty ||
+        calc.returnedQty > calc.dispatchedQty ||
+        Math.round((calc.deliveredQty + calc.returnedQty) * 100) / 100 >
+          calc.dispatchedQty ||
+        line.overLimitAuthorized;
+      const changed =
+        calc.deliveredQty !== existing.deliveredQty ||
+        calc.returnedQty !== existing.returnedQty ||
+        calc.pendingQty !== existing.pendingQty ||
+        calc.differenceQty !== existing.differenceQty ||
+        lineOver !== existing.overLimitAuthorized ||
+        line.divergenceReason !== existing.divergenceReason ||
+        line.itemNotes !== existing.itemNotes;
+      if (!changed) return null;
+      return {
+        existing,
+        calc,
+        lineOver,
+        divergenceReason: line.divergenceReason,
+        itemNotes: line.itemNotes,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
+  if (itemsToUpdate.length > 0) {
+    try {
+      for (let i = 0; i < itemsToUpdate.length; i += 6) {
+        const chunk = itemsToUpdate.slice(i, i + 6);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'delivery_conference_items', item.existing.id), {
+            deliveredQty: item.calc.deliveredQty,
+            returnedQty: item.calc.returnedQty,
+            pendingQty: item.calc.pendingQty,
+            differenceQty: item.calc.differenceQty,
+            overLimitAuthorized: item.lineOver,
+            divergenceReason: item.divergenceReason,
+            itemNotes: item.itemNotes,
+            rectifiedBy: cleanRectifiedBy,
+            rectifiedAt: nowIso.slice(0, 40),
+            rectificationReason: cleanRectificationReason,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.UPDATE,
+        'delivery_conference_items'
+      );
+    }
+  }
+
+  const nextTrail = appendAuditTrail(
+    conference.auditTrail,
+    `${nowIso} · Retificação #${conference.rectificationCount + 1} por ${cleanRectifiedBy}: ${cleanRectificationReason}`
+  );
+
+  const confPath = `delivery_conferences/${conference.id}`;
+  try {
+    await updateDoc(doc(db, 'delivery_conferences', conference.id), {
+      deliveryStatusSnapshot: delivery.status,
+      status: 'retificada',
+      responsibleName: clean.responsibleName.slice(0, 120),
+      conferredAt: clean.conferredAt.slice(0, 40),
+      notes: clean.notes,
+      hasDivergence: outcome.hasDivergence,
+      divergenceSummary: outcome.divergenceSummary,
+      overLimitAuthorized,
+      overLimitJustification,
+      totalDeliveredQty: outcome.totalDeliveredQty,
+      totalReturnedQty: outcome.totalReturnedQty,
+      totalPendingQty: outcome.totalPendingQty,
+      totalDifferenceQty: outcome.totalDifferenceQty,
+      rectificationCount: conference.rectificationCount + 1,
+      lastRectifiedBy: cleanRectifiedBy,
+      lastRectifiedAt: nowIso.slice(0, 40),
+      lastRectificationReason: cleanRectificationReason,
+      auditTrail: nextTrail,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, confPath);
+  }
+
+  return 'retificada';
+}
+
+export async function createReturnWithItems(
+  ownerId: string,
+  delivery: DeliveryRecord,
+  rawInput: ReturnCreateInput,
+  existingReturns: ReturnRecord[]
+): Promise<string> {
+  const clean = sanitizeReturnCreateInput(rawInput);
+  const errs = validateReturnCreateInput(
+    clean,
+    existingReturns.map((r) => ({id: r.id, code: r.code}))
+  );
+  const firstErr = Object.values(errs).find(Boolean);
+  if (firstErr) {
+    throw new Error(firstErr);
+  }
+
+  const activeLines = clean.lines.filter((l) => l.returnedQty > 0);
+  const totalReturnedQty =
+    Math.round(
+      activeLines.reduce((sum, l) => sum + l.returnedQty, 0) * 100
+    ) / 100;
+
+  const productSummary = activeLines
+    .map((l) => `${l.productName} (${formatProductionQty(l.returnedQty)} ${l.unit})`)
+    .join(', ')
+    .slice(0, 300);
+
+  const returnId = generateSafeDocId('ret');
+  const returnPath = `returns/${returnId}`;
+  const nowIso = new Date().toISOString();
+
+  const auditEntry = `${nowIso} · Devolução ${clean.code} registada por ${clean.responsibleName} · Motivo: ${clean.reason} · Total devolvido: ${totalReturnedQty}`.slice(
+    0,
+    400
+  );
+
+  const returnPayload = {
+    ownerId,
+    code: clean.code,
+    conferenceId: clean.conferenceId,
+    deliveryId: delivery.id,
+    deliveryCode: delivery.code.slice(0, 32),
+    deliveryNoteId: delivery.deliveryNoteId,
+    deliveryNoteCode: delivery.deliveryNoteCode.slice(0, 32),
+    orderId: delivery.orderId,
+    orderCode: delivery.orderCode.slice(0, 32),
+    clientId: delivery.clientId,
+    clientCode: delivery.clientCode.slice(0, 32),
+    clientName: delivery.clientName.slice(0, 120),
+    route: delivery.route.slice(0, 60),
+    status: 'ativa',
+    reason: clean.reason,
+    returnedAt: clean.returnedAt,
+    responsibleName: clean.responsibleName,
+    notes: clean.notes,
+    itemCount: activeLines.length,
+    totalReturnedQty,
+    productSummary,
+    rectificationCount: 0,
+    lastRectifiedBy: '',
+    lastRectifiedAt: '',
+    lastRectificationReason: '',
+    auditTrail: [auditEntry],
+    isTestData: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const buildItemPayload = (line: ReturnCreateInput['lines'][number]) => {
+    const cleanDispatched = Math.max(
+      0,
+      Math.round((Number.isFinite(line.dispatchedQty) ? line.dispatchedQty : 0) * 100) /
+        100
+    );
+    const cleanReturned = normalizeProductionQty(line.returnedQty, line.unit);
+    return {
+      ownerId,
+      returnId,
+      deliveryId: delivery.id,
+      deliveryItemId: line.deliveryItemId.slice(0, 128),
+      productId: line.productId,
+      internalCode: line.internalCode.slice(0, 32),
+      primaveraRef: line.primaveraRef.slice(0, 40),
+      productName: line.productName.slice(0, 120),
+      category: line.category,
+      unit: line.unit,
+      dispatchedQty: cleanDispatched,
+      returnedQty: cleanReturned,
+      reason: clean.reason,
+      itemNotes: line.itemNotes,
+      overLimitAuthorized:
+        cleanReturned > cleanDispatched ||
+        Boolean(clean.overLimitAuthorized) ||
+        Boolean(line.overLimitAuthorized),
+      rectifiedBy: '',
+      rectifiedAt: '',
+      rectificationReason: '',
+      isTestData: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+  };
+
+  if (activeLines.length <= 5) {
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'returns', returnId), returnPayload);
+      for (const line of activeLines) {
+        const itemId = generateSafeDocId('ri');
+        batch.set(doc(db, 'return_items', itemId), buildItemPayload(line));
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, returnPath);
+    }
+  } else {
+    try {
+      await setDoc(doc(db, 'returns', returnId), returnPayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, returnPath);
+    }
+    try {
+      for (let i = 0; i < activeLines.length; i += 5) {
+        const chunk = activeLines.slice(i, i + 5);
+        const batch = writeBatch(db);
+        for (const line of chunk) {
+          const itemId = generateSafeDocId('ri');
+          batch.set(doc(db, 'return_items', itemId), buildItemPayload(line));
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'return_items');
+    }
+  }
+
+  return returnId;
+}
+
+export async function rectifyReturnWithItems(
+  existingReturn: ReturnRecord,
+  allReturnItems: ReturnItemRecord[],
+  rawInput: ReturnRectifyInput
+): Promise<ReturnStatus> {
+  const clean = sanitizeReturnRectifyInput(rawInput);
+  const errs = validateReturnRectifyInput(clean);
+  const firstErr = Object.values(errs).find(Boolean);
+  if (firstErr) {
+    throw new Error(firstErr);
+  }
+
+  const activeLines = clean.lines.filter((l) => l.returnedQty > 0);
+  const totalReturnedQty =
+    Math.round(
+      activeLines.reduce((sum, l) => sum + l.returnedQty, 0) * 100
+    ) / 100;
+
+  const productSummary = activeLines
+    .map((l) => `${l.productName} (${formatProductionQty(l.returnedQty)} ${l.unit})`)
+    .join(', ')
+    .slice(0, 300);
+
+  const scopedExistingItems = allReturnItems.filter(
+    (it) => it.returnId === existingReturn.id
+  );
+  const existingById = new Map(scopedExistingItems.map((it) => [it.id, it]));
+  const existingByDeliveryItemId = new Map(
+    scopedExistingItems.map((it) => [it.deliveryItemId, it])
+  );
+
+  const nowIso = new Date().toISOString();
+  const rectifiedAtIso = nowIso.slice(0, 40);
+  const nextCount =
+    (Number.isFinite(existingReturn.rectificationCount)
+      ? existingReturn.rectificationCount
+      : 0) + 1;
+
+  const itemsToUpdate: Array<{
+    existing: ReturnItemRecord;
+    payload: Record<string, unknown>;
+  }> = [];
+  const itemsToCreate: Array<{
+    itemId: string;
+    payload: Record<string, unknown>;
+  }> = [];
+
+  for (const line of clean.lines) {
+    const cleanReturned = normalizeProductionQty(line.returnedQty, line.unit);
+    const matchedExisting =
+      (line.returnItemId ? existingById.get(line.returnItemId) : undefined) ??
+      existingByDeliveryItemId.get(line.deliveryItemId);
+
+    if (matchedExisting) {
+      const cleanDispatched = matchedExisting.dispatchedQty;
+      const lineOver =
+        cleanReturned > cleanDispatched ||
+        (cleanReturned > 0 &&
+          (Boolean(clean.overLimitAuthorized) ||
+            Boolean(line.overLimitAuthorized)));
+      const changed =
+        cleanReturned !== matchedExisting.returnedQty ||
+        clean.reason !== matchedExisting.reason ||
+        line.itemNotes !== matchedExisting.itemNotes ||
+        lineOver !== matchedExisting.overLimitAuthorized;
+
+      if (changed) {
+        itemsToUpdate.push({
+          existing: matchedExisting,
+          payload: {
+            returnedQty: cleanReturned,
+            reason: clean.reason,
+            itemNotes: line.itemNotes,
+            overLimitAuthorized: lineOver,
+            rectifiedBy: clean.rectifiedBy,
+            rectifiedAt: rectifiedAtIso,
+            rectificationReason: clean.rectificationReason,
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+    } else if (cleanReturned > 0) {
+      const cleanDispatched = Math.max(
+        0,
+        Math.round(
+          (Number.isFinite(line.dispatchedQty) ? line.dispatchedQty : 0) * 100
+        ) / 100
+      );
+      const lineOver =
+        cleanReturned > cleanDispatched ||
+        Boolean(clean.overLimitAuthorized) ||
+        Boolean(line.overLimitAuthorized);
+      itemsToCreate.push({
+        itemId: generateSafeDocId('ri'),
+        payload: {
+          ownerId: existingReturn.ownerId,
+          returnId: existingReturn.id,
+          deliveryId: existingReturn.deliveryId,
+          deliveryItemId: line.deliveryItemId.slice(0, 128),
+          productId: line.productId,
+          internalCode: line.internalCode.slice(0, 32),
+          primaveraRef: line.primaveraRef.slice(0, 40),
+          productName: line.productName.slice(0, 120),
+          category: line.category,
+          unit: line.unit,
+          dispatchedQty: cleanDispatched,
+          returnedQty: cleanReturned,
+          reason: clean.reason,
+          itemNotes: line.itemNotes,
+          overLimitAuthorized: lineOver,
+          rectifiedBy: clean.rectifiedBy,
+          rectifiedAt: rectifiedAtIso,
+          rectificationReason: clean.rectificationReason,
+          isTestData: existingReturn.isTestData,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+  }
+
+  const overLimitNote =
+    clean.overLimitAuthorized && clean.overLimitJustification
+      ? ` · Aut. excecional: ${clean.overLimitJustification}`
+      : '';
+  const nextTrail = appendAuditTrail(
+    existingReturn.auditTrail ?? [],
+    `${nowIso} · Retificação #${nextCount} por ${clean.rectifiedBy}: ${clean.rectificationReason} · Total devolvido: ${totalReturnedQty}${overLimitNote}`
+  );
+
+  const returnPath = `returns/${existingReturn.id}`;
+  const returnUpdatePayload = {
+    status: 'retificada',
+    reason: clean.reason,
+    returnedAt: clean.returnedAt,
+    responsibleName: clean.responsibleName,
+    notes: clean.notes,
+    itemCount: activeLines.length,
+    totalReturnedQty,
+    productSummary,
+    rectificationCount: nextCount,
+    lastRectifiedBy: clean.rectifiedBy,
+    lastRectifiedAt: rectifiedAtIso,
+    lastRectificationReason: clean.rectificationReason,
+    auditTrail: nextTrail,
+    updatedAt: serverTimestamp(),
+  };
+
+  const totalItemOps = itemsToUpdate.length + itemsToCreate.length;
+  if (totalItemOps <= 5) {
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'returns', existingReturn.id), returnUpdatePayload);
+      for (const item of itemsToUpdate) {
+        batch.update(
+          doc(db, 'return_items', item.existing.id),
+          item.payload
+        );
+      }
+      for (const item of itemsToCreate) {
+        batch.set(doc(db, 'return_items', item.itemId), item.payload);
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, returnPath);
+    }
+  } else {
+    try {
+      await updateDoc(
+        doc(db, 'returns', existingReturn.id),
+        returnUpdatePayload
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, returnPath);
+    }
+
+    const combinedOps: Array<
+      | {kind: 'update'; id: string; payload: Record<string, unknown>}
+      | {kind: 'create'; id: string; payload: Record<string, unknown>}
+    > = [
+      ...itemsToUpdate.map((it) => ({
+        kind: 'update' as const,
+        id: it.existing.id,
+        payload: it.payload,
+      })),
+      ...itemsToCreate.map((it) => ({
+        kind: 'create' as const,
+        id: it.itemId,
+        payload: it.payload,
+      })),
+    ];
+
+    try {
+      for (let i = 0; i < combinedOps.length; i += 5) {
+        const chunk = combinedOps.slice(i, i + 5);
+        const batch = writeBatch(db);
+        for (const op of chunk) {
+          if (op.kind === 'update') {
+            batch.update(doc(db, 'return_items', op.id), op.payload);
+          } else {
+            batch.set(doc(db, 'return_items', op.id), op.payload);
+          }
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'return_items');
+    }
+  }
+
+  return 'retificada';
+}
+
+
 
 
 

@@ -190,32 +190,36 @@ export function evaluateDeliveryOutcome(
   let anyUnrecorded = false;
 
   for (const line of lines) {
+    const cleanDispatched = Math.max(
+      0,
+      Math.round((Number.isFinite(line.dispatchedQty) ? line.dispatchedQty : 0) * 100) / 100
+    );
     const cleanDelivered = normalizeProductionQty(line.deliveredQty, line.unit);
-    const pendingQty = computePendingQty(line.dispatchedQty, cleanDelivered);
+    const pendingQty = computePendingQty(cleanDispatched, cleanDelivered);
 
     if (mode === 'concluir' || line.isRecorded) {
       totalDeliveredQty = Math.round((totalDeliveredQty + cleanDelivered) * 100) / 100;
       totalPendingQty = Math.round((totalPendingQty + pendingQty) * 100) / 100;
     } else {
       anyUnrecorded = true;
-      totalPendingQty = Math.round((totalPendingQty + line.dispatchedQty) * 100) / 100;
+      totalPendingQty = Math.round((totalPendingQty + cleanDispatched) * 100) / 100;
     }
 
-    if (cleanDelivered > line.dispatchedQty) {
+    if (cleanDelivered > cleanDispatched) {
       anyOverLimit = true;
       reasons.push(
-        `${line.productName}: entregue ${formatProductionQty(cleanDelivered)} vs expedido ${formatProductionQty(line.dispatchedQty)}`
+        `${line.productName}: entregue ${formatProductionQty(cleanDelivered)} vs expedido ${formatProductionQty(cleanDispatched)}`
       );
     } else if (
       (mode === 'concluir' || line.isRecorded) &&
-      cleanDelivered < line.dispatchedQty
+      cleanDelivered < cleanDispatched
     ) {
       anyPending = true;
       const reasonLabel = line.divergenceReason
         ? DELIVERY_DIVERGENCE_REASON_LABELS[line.divergenceReason]
         : 'Diferença de entrega';
       reasons.push(
-        `${line.productName}: entregue ${formatProductionQty(cleanDelivered)}/${formatProductionQty(line.dispatchedQty)} (${reasonLabel})`
+        `${line.productName}: entregue ${formatProductionQty(cleanDelivered)}/${formatProductionQty(cleanDispatched)} (${reasonLabel})`
       );
     }
   }
@@ -236,10 +240,14 @@ export function evaluateDeliveryOutcome(
     status = 'entregue';
   }
 
+  const divergenceSummary = hasDivergence
+    ? (uniqueReasons.join(' | ').trim() || 'Divergência registada na entrega').slice(0, 300)
+    : '';
+
   return {
     status,
     hasDivergence,
-    divergenceSummary: uniqueReasons.join(' | ').slice(0, 300),
+    divergenceSummary,
     totalDeliveredQty,
     totalPendingQty,
   };

@@ -1,12 +1,16 @@
 import {
   ClientFormInput,
   ClientRecord,
+  ConferenceRectifyInput,
+  ConferenceSaveInput,
   DELIVERY_DIVERGENCE_REASONS,
   DeliveryCorrectionInput,
   DeliveryCreateInput,
   DeliveryDivergenceReason,
   DeliveryNoteCreateInput,
   DeliveryOutcomeInput,
+  DeliveryStatus,
+  isDeliveryConcluded,
   OrderFormInput,
   PRODUCT_CATEGORIES,
   PRODUCT_UNITS,
@@ -14,6 +18,10 @@ import {
   ProductRecord,
   ProductUnit,
   ProductionSheetFormInput,
+  RETURN_REASON_LIST,
+  ReturnCreateInput,
+  ReturnReason,
+  ReturnRectifyInput,
 } from '../types/bakery';
 
 /**
@@ -98,6 +106,30 @@ export const BLUEPRINT_CONSTRAINTS = {
     justificationMax: 300,
     interruptionMin: 5,
     interruptionMax: 300,
+    notesMax: 500,
+    itemNotesMax: 250,
+    maxQty: 100000,
+  },
+  conference: {
+    codeMin: 2,
+    codeMax: 32,
+    codePattern: /^[A-Z0-9\-_]+$/,
+    responsibleMin: 2,
+    responsibleMax: 120,
+    justificationMin: 5,
+    justificationMax: 300,
+    notesMax: 500,
+    itemNotesMax: 250,
+    maxQty: 100000,
+  },
+  deliveryReturn: {
+    codeMin: 2,
+    codeMax: 32,
+    codePattern: /^[A-Z0-9\-_]+$/,
+    responsibleMin: 2,
+    responsibleMax: 120,
+    justificationMin: 5,
+    justificationMax: 300,
     notesMax: 500,
     itemNotesMax: 250,
     maxQty: 100000,
@@ -773,6 +805,429 @@ export function validateDeliveryCorrectionInput(
 
   return res;
 }
+
+export function sanitizeConferenceSaveInput(
+  input: ConferenceSaveInput
+): ConferenceSaveInput {
+  const c = BLUEPRINT_CONSTRAINTS.conference;
+  return {
+    code: input.code.trim().toUpperCase().slice(0, c.codeMax),
+    responsibleName: input.responsibleName.trim().slice(0, c.responsibleMax),
+    conferredAt: input.conferredAt.trim().slice(0, 40),
+    notes: input.notes.trim().slice(0, c.notesMax),
+    overLimitAuthorized: Boolean(input.overLimitAuthorized),
+    overLimitJustification: input.overLimitJustification
+      .trim()
+      .slice(0, c.justificationMax),
+    lines: input.lines.map((line) => ({
+      ...line,
+      deliveredQty: normalizeProductionQty(line.deliveredQty, line.unit),
+      returnedQty: normalizeProductionQty(line.returnedQty, line.unit),
+      itemNotes: line.itemNotes.trim().slice(0, c.itemNotesMax),
+    })),
+  };
+}
+
+export function validateConferenceInput(
+  raw: ConferenceSaveInput,
+  mode: 'draft' | 'confirm' | 'rectify',
+  deliveryStatus: DeliveryStatus,
+  existingConferenceCodes: {id: string; code: string}[],
+  editingConferenceId?: string,
+  rectificationMeta?: {rectifiedBy: string; rectificationReason: string}
+): {
+  code?: string;
+  responsibleName?: string;
+  conferredAt?: string;
+  deliveryStatus?: string;
+  overLimitJustification?: string;
+  rectifiedBy?: string;
+  rectificationReason?: string;
+  lines?: string;
+} {
+  const c = BLUEPRINT_CONSTRAINTS.conference;
+  const data = sanitizeConferenceSaveInput(raw);
+  const errors: {
+    code?: string;
+    responsibleName?: string;
+    conferredAt?: string;
+    deliveryStatus?: string;
+    overLimitJustification?: string;
+    rectifiedBy?: string;
+    rectificationReason?: string;
+    lines?: string;
+  } = {};
+
+  if (data.code.length < c.codeMin || data.code.length > c.codeMax) {
+    errors.code = `O código da conferência deve ter entre ${c.codeMin} e ${c.codeMax} caracteres.`;
+  } else if (!c.codePattern.test(data.code)) {
+    errors.code =
+      'Use apenas letras maiúsculas, números, hífen (-) ou underscore (_).';
+  } else if (
+    existingConferenceCodes.some(
+      (item) =>
+        item.code.toUpperCase() === data.code &&
+        item.id !== editingConferenceId
+    )
+  ) {
+    errors.code = `Já existe uma conferência registada com o código ${data.code}.`;
+  }
+
+  if (mode === 'confirm' || mode === 'rectify') {
+    if (!isDeliveryConcluded(deliveryStatus)) {
+      errors.deliveryStatus =
+        'Só é possível confirmar a conferência após a distribuição estar concluída ("Entregue" ou "Entregue com divergência").';
+    }
+    if (data.responsibleName.length < c.responsibleMin) {
+      errors.responsibleName = `Indique o responsável pela conferência (mínimo ${c.responsibleMin} caracteres).`;
+    }
+    if (data.conferredAt.length < 10) {
+      errors.conferredAt = 'Indique a data e hora da conferência.';
+    }
+  }
+
+  if (mode === 'rectify') {
+    if (
+      !rectificationMeta ||
+      rectificationMeta.rectifiedBy.trim().length < c.responsibleMin
+    ) {
+      errors.rectifiedBy = `Indique o responsável pela retificação (mínimo ${c.responsibleMin} caracteres).`;
+    }
+    if (
+      !rectificationMeta ||
+      rectificationMeta.rectificationReason.trim().length < c.justificationMin
+    ) {
+      errors.rectificationReason = `Indique o motivo da retificação (mínimo ${c.justificationMin} caracteres).`;
+    }
+  }
+
+  if (!raw.lines || raw.lines.length === 0) {
+    errors.lines = 'Não existem produtos associados a esta distribuição.';
+    return errors;
+  }
+
+  let hasOverLimit = false;
+  for (const line of raw.lines) {
+    if (!Number.isFinite(line.deliveredQty) || line.deliveredQty < 0) {
+      errors.lines = `A quantidade entregue de "${line.productName}" não pode ser negativa.`;
+      return errors;
+    }
+    if (!Number.isFinite(line.returnedQty) || line.returnedQty < 0) {
+      errors.lines = `A quantidade devolvida de "${line.productName}" não pode ser negativa.`;
+      return errors;
+    }
+    if (line.deliveredQty > c.maxQty || line.returnedQty > c.maxQty) {
+      errors.lines = `As quantidades de "${line.productName}" excedem o limite máximo (${c.maxQty}).`;
+      return errors;
+    }
+    if (!unitAllowsDecimals(line.unit)) {
+      if (!Number.isInteger(line.deliveredQty)) {
+        errors.lines = `A quantidade entregue de "${line.productName}" para "${line.unit}" deve ser um número inteiro.`;
+        return errors;
+      }
+      if (!Number.isInteger(line.returnedQty)) {
+        errors.lines = `A quantidade devolvida de "${line.productName}" para "${line.unit}" deve ser um número inteiro.`;
+        return errors;
+      }
+    }
+
+    const cleanDelivered = normalizeProductionQty(line.deliveredQty, line.unit);
+    const cleanReturned = normalizeProductionQty(line.returnedQty, line.unit);
+    const exceedsDispatched =
+      cleanDelivered > line.dispatchedQty ||
+      cleanReturned > line.dispatchedQty ||
+      Math.round((cleanDelivered + cleanReturned) * 100) / 100 >
+        line.dispatchedQty;
+
+    if (exceedsDispatched) {
+      hasOverLimit = true;
+      if (!raw.overLimitAuthorized && !line.overLimitAuthorized) {
+        errors.overLimitJustification = `As quantidades conferidas de "${line.productName}" ultrapassam o expedido (${line.dispatchedQty}). Ative a autorização excecional e justifique.`;
+        errors.lines = errors.overLimitJustification;
+        return errors;
+      }
+    }
+  }
+
+  if (hasOverLimit || data.overLimitAuthorized) {
+    if (data.overLimitJustification.length < c.justificationMin) {
+      errors.overLimitJustification = `Registe a justificação para quantidades acima do expedido (mínimo ${c.justificationMin} caracteres).`;
+    }
+  }
+
+  return errors;
+}
+
+export function validateConferenceRectifyInput(
+  raw: ConferenceRectifyInput,
+  deliveryStatus: DeliveryStatus,
+  existingConferenceCodes: {id: string; code: string}[],
+  editingConferenceId: string
+) {
+  return validateConferenceInput(
+    raw,
+    'rectify',
+    deliveryStatus,
+    existingConferenceCodes,
+    editingConferenceId,
+    {
+      rectifiedBy: raw.rectifiedBy,
+      rectificationReason: raw.rectificationReason,
+    }
+  );
+}
+
+export function sanitizeReturnCreateInput(
+  input: ReturnCreateInput
+): ReturnCreateInput {
+  const c = BLUEPRINT_CONSTRAINTS.deliveryReturn;
+  const validReason: ReturnReason = RETURN_REASON_LIST.includes(input.reason)
+    ? input.reason
+    : 'cliente_recusou';
+  return {
+    code: input.code.trim().toUpperCase().slice(0, c.codeMax),
+    conferenceId: input.conferenceId.trim().slice(0, 128),
+    deliveryId: input.deliveryId.trim().slice(0, 128),
+    reason: validReason,
+    returnedAt: input.returnedAt.trim().slice(0, 40),
+    responsibleName: input.responsibleName.trim().slice(0, c.responsibleMax),
+    notes: input.notes.trim().slice(0, c.notesMax),
+    overLimitAuthorized: Boolean(input.overLimitAuthorized),
+    overLimitJustification: input.overLimitJustification
+      .trim()
+      .slice(0, c.justificationMax),
+    lines: input.lines.map((line) => ({
+      ...line,
+      returnedQty: normalizeProductionQty(line.returnedQty, line.unit),
+      itemNotes: line.itemNotes.trim().slice(0, c.itemNotesMax),
+    })),
+  };
+}
+
+export function validateReturnCreateInput(
+  raw: ReturnCreateInput,
+  existingReturnCodes: {id: string; code: string}[]
+): {
+  code?: string;
+  deliveryId?: string;
+  reason?: string;
+  returnedAt?: string;
+  responsibleName?: string;
+  notes?: string;
+  overLimitJustification?: string;
+  lines?: string;
+} {
+  const c = BLUEPRINT_CONSTRAINTS.deliveryReturn;
+  const data = sanitizeReturnCreateInput(raw);
+  const errors: {
+    code?: string;
+    deliveryId?: string;
+    reason?: string;
+    returnedAt?: string;
+    responsibleName?: string;
+    notes?: string;
+    overLimitJustification?: string;
+    lines?: string;
+  } = {};
+
+  if (data.code.length < c.codeMin || data.code.length > c.codeMax) {
+    errors.code = `O código da devolução deve ter entre ${c.codeMin} e ${c.codeMax} caracteres.`;
+  } else if (!c.codePattern.test(data.code)) {
+    errors.code =
+      'Use apenas letras maiúsculas, números, hífen (-) ou underscore (_).';
+  } else if (
+    existingReturnCodes.some((item) => item.code.toUpperCase() === data.code)
+  ) {
+    errors.code = `Já existe um registo de devolução com o código ${data.code}.`;
+  }
+
+  if (!data.deliveryId) {
+    errors.deliveryId = 'Selecione a distribuição associada à devolução.';
+  }
+
+  if (!RETURN_REASON_LIST.includes(raw.reason)) {
+    errors.reason = 'Selecione um motivo de devolução válido.';
+  }
+
+  if (data.returnedAt.length < 10) {
+    errors.returnedAt = 'Indique a data e hora da devolução.';
+  }
+
+  if (data.responsibleName.length < c.responsibleMin) {
+    errors.responsibleName = `Indique o responsável pelo registo (mínimo ${c.responsibleMin} caracteres).`;
+  }
+
+  if (data.reason === 'outro' && data.notes.length < c.justificationMin) {
+    errors.notes = `Quando o motivo for "Outro motivo", descreva a justificação nas observações (mínimo ${c.justificationMin} caracteres).`;
+  }
+
+  const activeLines = raw.lines.filter((l) => l.returnedQty > 0);
+  if (activeLines.length === 0) {
+    errors.lines =
+      'Indique pelo menos um produto com quantidade devolvida superior a 0.';
+    return errors;
+  }
+
+  let hasOverLimit = false;
+  for (const line of activeLines) {
+    if (!Number.isFinite(line.returnedQty) || line.returnedQty <= 0) {
+      errors.lines = `A quantidade devolvida de "${line.productName}" deve ser superior a 0.`;
+      return errors;
+    }
+    if (line.returnedQty > c.maxQty) {
+      errors.lines = `A quantidade devolvida de "${line.productName}" excede o limite máximo.`;
+      return errors;
+    }
+    if (!unitAllowsDecimals(line.unit) && !Number.isInteger(line.returnedQty)) {
+      errors.lines = `A quantidade devolvida de "${line.productName}" para "${line.unit}" deve ser um número inteiro.`;
+      return errors;
+    }
+    const cleanReturned = normalizeProductionQty(line.returnedQty, line.unit);
+    if (cleanReturned > line.dispatchedQty) {
+      hasOverLimit = true;
+      if (!data.overLimitAuthorized && !line.overLimitAuthorized) {
+        errors.overLimitJustification = `A quantidade devolvida de "${line.productName}" (${cleanReturned}) excede a quantidade expedida (${line.dispatchedQty}). Ative a autorização excecional e justifique.`;
+        errors.lines = errors.overLimitJustification;
+        return errors;
+      }
+    }
+  }
+
+  if (hasOverLimit || data.overLimitAuthorized) {
+    if (data.overLimitJustification.length < c.justificationMin) {
+      errors.overLimitJustification = `Indique a justificação para devolução acima do expedido (mínimo ${c.justificationMin} caracteres).`;
+    }
+  }
+
+  return errors;
+}
+
+export function sanitizeReturnRectifyInput(
+  input: ReturnRectifyInput
+): ReturnRectifyInput {
+  const c = BLUEPRINT_CONSTRAINTS.deliveryReturn;
+  const validReason: ReturnReason = RETURN_REASON_LIST.includes(input.reason)
+    ? input.reason
+    : 'cliente_recusou';
+  return {
+    reason: validReason,
+    returnedAt: input.returnedAt.trim().slice(0, 40),
+    responsibleName: input.responsibleName.trim().slice(0, c.responsibleMax),
+    notes: input.notes.trim().slice(0, c.notesMax),
+    overLimitAuthorized: Boolean(input.overLimitAuthorized),
+    overLimitJustification: input.overLimitJustification
+      .trim()
+      .slice(0, c.justificationMax),
+    rectifiedBy: input.rectifiedBy.trim().slice(0, c.responsibleMax),
+    rectificationReason: input.rectificationReason
+      .trim()
+      .slice(0, c.justificationMax),
+    lines: input.lines.map((line) => ({
+      ...line,
+      returnedQty: normalizeProductionQty(line.returnedQty, line.unit),
+      itemNotes: line.itemNotes.trim().slice(0, c.itemNotesMax),
+    })),
+  };
+}
+
+export function validateReturnRectifyInput(raw: ReturnRectifyInput): {
+  rectifiedBy?: string;
+  rectificationReason?: string;
+  reason?: string;
+  returnedAt?: string;
+  responsibleName?: string;
+  notes?: string;
+  overLimitJustification?: string;
+  lines?: string;
+} {
+  const c = BLUEPRINT_CONSTRAINTS.deliveryReturn;
+  const data = sanitizeReturnRectifyInput(raw);
+  const errors: {
+    rectifiedBy?: string;
+    rectificationReason?: string;
+    reason?: string;
+    returnedAt?: string;
+    responsibleName?: string;
+    notes?: string;
+    overLimitJustification?: string;
+    lines?: string;
+  } = {};
+
+  if (data.rectifiedBy.length < c.responsibleMin) {
+    errors.rectifiedBy = `Indique o responsável pela retificação (mínimo ${c.responsibleMin} caracteres).`;
+  }
+
+  if (data.rectificationReason.length < c.justificationMin) {
+    errors.rectificationReason = `Indique o motivo da retificação (mínimo ${c.justificationMin} caracteres).`;
+  }
+
+  if (!RETURN_REASON_LIST.includes(raw.reason)) {
+    errors.reason = 'Selecione um motivo de devolução válido.';
+  }
+
+  if (data.returnedAt.length < 10) {
+    errors.returnedAt = 'Indique a data e hora da devolução.';
+  }
+
+  if (data.responsibleName.length < c.responsibleMin) {
+    errors.responsibleName = `Indique o responsável pelo registo (mínimo ${c.responsibleMin} caracteres).`;
+  }
+
+  if (data.reason === 'outro' && data.notes.length < c.justificationMin) {
+    errors.notes = `Quando o motivo for "Outro motivo", descreva a justificação nas observações (mínimo ${c.justificationMin} caracteres).`;
+  }
+
+  if (!raw.lines || raw.lines.length === 0) {
+    errors.lines = 'Não existem artigos associados a esta devolução.';
+    return errors;
+  }
+
+  let activeCount = 0;
+  let hasOverLimit = false;
+  for (const line of raw.lines) {
+    if (!Number.isFinite(line.returnedQty) || line.returnedQty < 0) {
+      errors.lines = `A quantidade devolvida de "${line.productName}" não pode ser negativa.`;
+      return errors;
+    }
+    if (line.returnedQty > c.maxQty) {
+      errors.lines = `A quantidade devolvida de "${line.productName}" excede o limite máximo.`;
+      return errors;
+    }
+    if (!unitAllowsDecimals(line.unit) && !Number.isInteger(line.returnedQty)) {
+      errors.lines = `A quantidade devolvida de "${line.productName}" para "${line.unit}" deve ser um número inteiro.`;
+      return errors;
+    }
+
+    const cleanReturned = normalizeProductionQty(line.returnedQty, line.unit);
+    if (cleanReturned > 0) {
+      activeCount += 1;
+      if (cleanReturned > line.dispatchedQty) {
+        hasOverLimit = true;
+        if (!data.overLimitAuthorized && !line.overLimitAuthorized) {
+          errors.overLimitJustification = `A quantidade devolvida de "${line.productName}" (${cleanReturned}) excede a quantidade expedida (${line.dispatchedQty}). Ative a autorização excecional e justifique.`;
+          errors.lines = errors.overLimitJustification;
+          return errors;
+        }
+      }
+    }
+  }
+
+  if (activeCount === 0) {
+    errors.lines =
+      'A devolução deve manter pelo menos um produto com quantidade devolvida superior a 0 (a anulação de devoluções não é permitida).';
+    return errors;
+  }
+
+  if (hasOverLimit || data.overLimitAuthorized) {
+    if (data.overLimitJustification.length < c.justificationMin) {
+      errors.overLimitJustification = `Indique a justificação para devolução acima do expedido (mínimo ${c.justificationMin} caracteres).`;
+    }
+  }
+
+  return errors;
+}
+
+
 
 
 

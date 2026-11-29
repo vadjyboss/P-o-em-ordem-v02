@@ -78,8 +78,8 @@ export const NAV_MODULES: NavItemConfig[] = [
   {
     id: 'conferencia',
     label: 'Conferência e devoluções',
-    group: 'planned',
-    implemented: false,
+    group: 'active',
+    implemented: true,
     icon: ClipboardCheck,
   },
   {
@@ -130,7 +130,9 @@ export function AppShell({
   const renderNavGroup = (
     title: string,
     items: NavItemConfig[]
-  ) => (
+  ) => {
+    if (items.length === 0) return null;
+    return (
     <div className="mb-6">
       <p className="px-3 mb-2 text-xs font-medium text-[#6A5B50]">
         {title}
@@ -169,7 +171,8 @@ export function AppShell({
         })}
       </ul>
     </div>
-  );
+    );
+  };
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[#F3EFE9] border-r border-[#E5DFD5]">

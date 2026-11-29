@@ -751,74 +751,368 @@ service cloud.firestore {
         );
     }
 
-    function isValidDeliveryAuditGrowth() {
-      return (
-        existing().auditTrail.size() < 30
-        && incoming().auditTrail.size() > existing().auditTrail.size()
-      ) || (
-        existing().auditTrail.size() == 30
-        && incoming().auditTrail.size() == 30
-        && incoming().auditTrail[0] is string
-        && incoming().auditTrail[0] != existing().auditTrail[0]
-      );
+    function isValidDeliveryConference(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'deliveryId', 'deliveryCode', 'deliveryNoteId', 'deliveryNoteCode',
+          'orderId', 'orderCode', 'clientId', 'clientCode', 'clientName', 'route', 'orderDate',
+          'shift', 'distributorName', 'deliveryStatusSnapshot', 'status', 'responsibleName',
+          'conferredAt', 'notes', 'hasDivergence', 'divergenceSummary', 'overLimitAuthorized',
+          'overLimitJustification', 'itemCount', 'totalDispatchedQty', 'totalDeliveredQty',
+          'totalReturnedQty', 'totalPendingQty', 'totalDifferenceQty', 'rectificationCount',
+          'lastRectifiedBy', 'lastRectifiedAt', 'lastRectificationReason', 'auditTrail',
+          'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'deliveryId', 'deliveryCode', 'deliveryNoteId', 'deliveryNoteCode',
+          'orderId', 'orderCode', 'clientId', 'clientCode', 'clientName', 'route', 'orderDate',
+          'shift', 'distributorName', 'deliveryStatusSnapshot', 'status', 'responsibleName',
+          'conferredAt', 'notes', 'hasDivergence', 'divergenceSummary', 'overLimitAuthorized',
+          'overLimitJustification', 'itemCount', 'totalDispatchedQty', 'totalDeliveredQty',
+          'totalReturnedQty', 'totalPendingQty', 'totalDifferenceQty', 'rectificationCount',
+          'lastRectifiedBy', 'lastRectifiedAt', 'lastRectificationReason', 'auditTrail',
+          'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string
+        && data.code.size() >= 2
+        && data.code.size() <= 32
+        && data.code.matches('^[A-Z0-9\\-_]+$')
+        && data.deliveryId is string
+        && isValidId(data.deliveryId)
+        && data.deliveryCode is string
+        && data.deliveryCode.size() >= 2
+        && data.deliveryCode.size() <= 32
+        && data.deliveryNoteId is string
+        && isValidId(data.deliveryNoteId)
+        && data.deliveryNoteCode is string
+        && data.deliveryNoteCode.size() >= 2
+        && data.deliveryNoteCode.size() <= 32
+        && data.orderId is string
+        && isValidId(data.orderId)
+        && data.orderCode is string
+        && data.orderCode.size() >= 2
+        && data.orderCode.size() <= 32
+        && data.clientId is string
+        && isValidId(data.clientId)
+        && data.clientCode is string
+        && data.clientCode.size() <= 32
+        && data.clientName is string
+        && data.clientName.size() >= 2
+        && data.clientName.size() <= 120
+        && data.route is string
+        && data.route.size() >= 2
+        && data.route.size() <= 60
+        && data.orderDate is string
+        && data.orderDate.size() == 10
+        && data.orderDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.shift in ['manha', 'tarde']
+        && data.distributorName is string
+        && data.distributorName.size() >= 2
+        && data.distributorName.size() <= 120
+        && data.deliveryStatusSnapshot in [
+          'preparacao', 'em_distribuicao', 'entrega_parcial',
+          'entregue', 'entregue_com_divergencia', 'distribuicao_interrompida'
+        ]
+        && data.status in ['em_conferencia', 'com_divergencia', 'conferida', 'retificada']
+        && data.responsibleName is string
+        && data.responsibleName.size() <= 120
+        && data.conferredAt is string
+        && data.conferredAt.size() <= 40
+        && data.notes is string
+        && data.notes.size() <= 500
+        && data.hasDivergence is bool
+        && data.divergenceSummary is string
+        && data.divergenceSummary.size() <= 300
+        && data.overLimitAuthorized is bool
+        && data.overLimitJustification is string
+        && data.overLimitJustification.size() <= 300
+        && (!data.overLimitAuthorized || data.overLimitJustification.size() >= 5)
+        && data.itemCount is number
+        && data.itemCount >= 1
+        && data.itemCount <= 500
+        && data.totalDispatchedQty is number
+        && data.totalDispatchedQty > 0
+        && data.totalDispatchedQty <= 10000000
+        && data.totalDeliveredQty is number
+        && data.totalDeliveredQty >= 0
+        && data.totalDeliveredQty <= 10000000
+        && (data.totalDeliveredQty <= data.totalDispatchedQty || data.overLimitAuthorized == true)
+        && data.totalReturnedQty is number
+        && data.totalReturnedQty >= 0
+        && data.totalReturnedQty <= 10000000
+        && (data.totalReturnedQty <= data.totalDispatchedQty || data.overLimitAuthorized == true)
+        && data.totalPendingQty is number
+        && data.totalPendingQty >= 0
+        && data.totalPendingQty <= 10000000
+        && data.totalDifferenceQty is number
+        && data.totalDifferenceQty >= -10000000
+        && data.totalDifferenceQty <= 10000000
+        && data.rectificationCount is number
+        && data.rectificationCount >= 0
+        && data.rectificationCount <= 100
+        && data.lastRectifiedBy is string
+        && data.lastRectifiedBy.size() <= 120
+        && data.lastRectifiedAt is string
+        && data.lastRectifiedAt.size() <= 40
+        && data.lastRectificationReason is string
+        && data.lastRectificationReason.size() <= 300
+        && data.auditTrail is list
+        && data.auditTrail.size() >= 1
+        && data.auditTrail.size() <= 30
+        && data.auditTrail[0] is string
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidDeliveryDepartureUpdate() {
-      return existing().status == 'preparacao'
-        && incoming().status == 'em_distribuicao'
-        && incoming().departedAt.size() >= 10
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'distributorId', 'distributorName', 'departedAt', 'notes',
-          'status', 'auditTrail', 'updatedAt'
-        ]);
+    function isValidDeliveryConferenceItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'conferenceId', 'deliveryId', 'deliveryItemId', 'orderId', 'productId',
+          'internalCode', 'primaveraRef', 'productName', 'category', 'unit',
+          'dispatchedQty', 'deliveredQty', 'returnedQty', 'pendingQty', 'differenceQty',
+          'overLimitAuthorized', 'divergenceReason', 'itemNotes',
+          'rectifiedBy', 'rectifiedAt', 'rectificationReason',
+          'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'conferenceId', 'deliveryId', 'deliveryItemId', 'orderId', 'productId',
+          'internalCode', 'primaveraRef', 'productName', 'category', 'unit',
+          'dispatchedQty', 'deliveredQty', 'returnedQty', 'pendingQty', 'differenceQty',
+          'overLimitAuthorized', 'divergenceReason', 'itemNotes',
+          'rectifiedBy', 'rectifiedAt', 'rectificationReason',
+          'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.conferenceId is string
+        && isValidId(data.conferenceId)
+        && data.deliveryId is string
+        && isValidId(data.deliveryId)
+        && data.deliveryItemId is string
+        && data.deliveryItemId.size() <= 128
+        && data.orderId is string
+        && isValidId(data.orderId)
+        && data.productId is string
+        && isValidId(data.productId)
+        && data.internalCode is string
+        && data.internalCode.size() <= 32
+        && data.primaveraRef is string
+        && data.primaveraRef.size() <= 40
+        && data.productName is string
+        && data.productName.size() >= 2
+        && data.productName.size() <= 120
+        && data.category in ['Pão Tradicional', 'Pão Especial', 'Pastelaria', 'Salgados', 'Bolos & Encomendas']
+        && data.unit in ['Unidade', 'Kg', 'Dúzia', 'Tabuleiro', 'Saco']
+        && data.dispatchedQty is number
+        && data.dispatchedQty > 0
+        && data.dispatchedQty <= 100000
+        && data.deliveredQty is number
+        && data.deliveredQty >= 0
+        && data.deliveredQty <= 100000
+        && data.returnedQty is number
+        && data.returnedQty >= 0
+        && data.returnedQty <= 100000
+        && data.pendingQty is number
+        && data.pendingQty >= 0
+        && data.pendingQty <= 100000
+        && data.differenceQty is number
+        && data.differenceQty >= -100000
+        && data.differenceQty <= 100000
+        && data.overLimitAuthorized is bool
+        && ((data.deliveredQty <= data.dispatchedQty && data.returnedQty <= data.dispatchedQty && (data.deliveredQty + data.returnedQty) <= data.dispatchedQty) || data.overLimitAuthorized == true)
+        && data.divergenceReason in [
+          '', 'cliente_ausente', 'recusa_cliente', 'falta_produto',
+          'produto_danificado', 'quantidade_incorreta', 'devolucao_no_momento',
+          'cliente_recusou', 'produto_incorreto', 'quantidade_excedente',
+          'produto_nao_vendido', 'outro'
+        ]
+        && data.itemNotes is string
+        && data.itemNotes.size() <= 250
+        && data.rectifiedBy is string
+        && data.rectifiedBy.size() <= 120
+        && data.rectifiedAt is string
+        && data.rectifiedAt.size() <= 40
+        && data.rectificationReason is string
+        && data.rectificationReason.size() <= 300
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidDeliveryOutcomeUpdate() {
-      return existing().status in ['em_distribuicao', 'entrega_parcial']
+    function isValidConferenceConfirmation(data) {
+      return data.responsibleName.size() >= 2
+        && data.conferredAt.size() >= 10
         && (
           (
-            incoming().status == 'entrega_parcial'
-            && incoming().deliveredAt.size() >= 10
+            data.status == 'conferida'
+            && data.hasDivergence == false
+            && data.overLimitAuthorized == false
+          ) || (
+            data.status == 'com_divergencia'
+            && data.hasDivergence == true
+            && data.divergenceSummary.size() >= 3
+          ) || (
+            data.status == 'retificada'
           )
-          || isValidDeliveryConclusion(incoming())
-        )
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'distributorId', 'distributorName', 'status', 'deliveredAt', 'receivedBy',
-          'notes', 'hasDivergence', 'divergenceSummary', 'overLimitAuthorized',
-          'overLimitJustification', 'totalDeliveredQty', 'totalPendingQty',
-          'auditTrail', 'updatedAt'
-        ]);
+        );
     }
 
-    function isValidDeliveryInterruptionUpdate() {
-      return existing().status in ['preparacao', 'em_distribuicao', 'entrega_parcial']
-        && incoming().status == 'distribuicao_interrompida'
-        && incoming().interruptionReason.size() >= 5
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'interruptionReason', 'notes', 'auditTrail', 'updatedAt'
-        ]);
+    function isValidReturn(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'conferenceId', 'deliveryId', 'deliveryCode',
+          'deliveryNoteId', 'deliveryNoteCode', 'orderId', 'orderCode',
+          'clientId', 'clientCode', 'clientName', 'route', 'status', 'reason',
+          'returnedAt', 'responsibleName', 'notes', 'itemCount',
+          'totalReturnedQty', 'productSummary', 'rectificationCount',
+          'lastRectifiedBy', 'lastRectifiedAt', 'lastRectificationReason',
+          'auditTrail', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'conferenceId', 'deliveryId', 'deliveryCode',
+          'deliveryNoteId', 'deliveryNoteCode', 'orderId', 'orderCode',
+          'clientId', 'clientCode', 'clientName', 'route', 'status', 'reason',
+          'returnedAt', 'responsibleName', 'notes', 'itemCount',
+          'totalReturnedQty', 'productSummary', 'rectificationCount',
+          'lastRectifiedBy', 'lastRectifiedAt', 'lastRectificationReason',
+          'auditTrail', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string
+        && data.code.size() >= 2
+        && data.code.size() <= 32
+        && data.code.matches('^[A-Z0-9\\-_]+$')
+        && data.conferenceId is string
+        && data.conferenceId.size() <= 128
+        && (data.conferenceId.size() == 0 || isValidId(data.conferenceId))
+        && data.deliveryId is string
+        && isValidId(data.deliveryId)
+        && data.deliveryCode is string
+        && data.deliveryCode.size() >= 2
+        && data.deliveryCode.size() <= 32
+        && data.deliveryNoteId is string
+        && isValidId(data.deliveryNoteId)
+        && data.deliveryNoteCode is string
+        && data.deliveryNoteCode.size() >= 2
+        && data.deliveryNoteCode.size() <= 32
+        && data.orderId is string
+        && isValidId(data.orderId)
+        && data.orderCode is string
+        && data.orderCode.size() >= 2
+        && data.orderCode.size() <= 32
+        && data.clientId is string
+        && isValidId(data.clientId)
+        && data.clientCode is string
+        && data.clientCode.size() <= 32
+        && data.clientName is string
+        && data.clientName.size() >= 2
+        && data.clientName.size() <= 120
+        && data.route is string
+        && data.route.size() >= 2
+        && data.route.size() <= 60
+        && data.status in ['ativa', 'retificada']
+        && data.reason in [
+          'cliente_recusou', 'produto_danificado', 'produto_incorreto',
+          'quantidade_excedente', 'cliente_ausente', 'produto_nao_vendido', 'outro'
+        ]
+        && data.returnedAt is string
+        && data.returnedAt.size() >= 10
+        && data.returnedAt.size() <= 40
+        && data.responsibleName is string
+        && data.responsibleName.size() >= 2
+        && data.responsibleName.size() <= 120
+        && data.notes is string
+        && data.notes.size() <= 500
+        && (data.reason != 'outro' || data.notes.size() >= 5)
+        && data.itemCount is number
+        && data.itemCount >= 1
+        && data.itemCount <= 500
+        && data.totalReturnedQty is number
+        && data.totalReturnedQty > 0
+        && data.totalReturnedQty <= 10000000
+        && data.productSummary is string
+        && data.productSummary.size() >= 2
+        && data.productSummary.size() <= 300
+        && data.rectificationCount is number
+        && data.rectificationCount >= 0
+        && data.rectificationCount <= 100
+        && data.lastRectifiedBy is string
+        && data.lastRectifiedBy.size() <= 120
+        && data.lastRectifiedAt is string
+        && data.lastRectifiedAt.size() <= 40
+        && data.lastRectificationReason is string
+        && data.lastRectificationReason.size() <= 300
+        && data.auditTrail is list
+        && data.auditTrail.size() >= 1
+        && data.auditTrail.size() <= 30
+        && data.auditTrail[0] is string
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
-    function isValidDeliveryCorrectionUpdate() {
-      return existing().status in ['entregue', 'entregue_com_divergencia']
-        && (
-          (
-            incoming().status == 'entrega_parcial'
-            && incoming().deliveredAt.size() >= 10
-          )
-          || isValidDeliveryConclusion(incoming())
-        )
-        && incoming().correctionCount == existing().correctionCount + 1
-        && incoming().lastCorrectedBy.size() >= 2
-        && incoming().lastCorrectedAt.size() >= 10
-        && incoming().lastCorrectionReason.size() >= 5
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'deliveredAt', 'receivedBy', 'notes', 'hasDivergence',
-          'divergenceSummary', 'overLimitAuthorized', 'overLimitJustification',
-          'totalDeliveredQty', 'totalPendingQty', 'correctionCount',
-          'lastCorrectedBy', 'lastCorrectedAt', 'lastCorrectionReason',
-          'auditTrail', 'updatedAt'
-        ]);
+    function isValidReturnItem(data) {
+      return data.keys().hasAll([
+          'ownerId', 'returnId', 'deliveryId', 'deliveryItemId', 'productId',
+          'internalCode', 'primaveraRef', 'productName', 'category', 'unit',
+          'dispatchedQty', 'returnedQty', 'reason', 'itemNotes',
+          'overLimitAuthorized', 'rectifiedBy', 'rectifiedAt',
+          'rectificationReason', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'returnId', 'deliveryId', 'deliveryItemId', 'productId',
+          'internalCode', 'primaveraRef', 'productName', 'category', 'unit',
+          'dispatchedQty', 'returnedQty', 'reason', 'itemNotes',
+          'overLimitAuthorized', 'rectifiedBy', 'rectifiedAt',
+          'rectificationReason', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.returnId is string
+        && isValidId(data.returnId)
+        && data.deliveryId is string
+        && isValidId(data.deliveryId)
+        && data.deliveryItemId is string
+        && data.deliveryItemId.size() <= 128
+        && data.productId is string
+        && isValidId(data.productId)
+        && data.internalCode is string
+        && data.internalCode.size() <= 32
+        && data.primaveraRef is string
+        && data.primaveraRef.size() <= 40
+        && data.productName is string
+        && data.productName.size() >= 2
+        && data.productName.size() <= 120
+        && data.category in ['Pão Tradicional', 'Pão Especial', 'Pastelaria', 'Salgados', 'Bolos & Encomendas']
+        && data.unit in ['Unidade', 'Kg', 'Dúzia', 'Tabuleiro', 'Saco']
+        && data.dispatchedQty is number
+        && data.dispatchedQty >= 0
+        && data.dispatchedQty <= 100000
+        && data.returnedQty is number
+        && data.returnedQty >= 0
+        && data.returnedQty <= 100000
+        && data.reason in [
+          'cliente_recusou', 'produto_danificado', 'produto_incorreto',
+          'quantidade_excedente', 'cliente_ausente', 'produto_nao_vendido', 'outro'
+        ]
+        && data.itemNotes is string
+        && data.itemNotes.size() <= 250
+        && data.overLimitAuthorized is bool
+        && (data.returnedQty <= data.dispatchedQty || data.overLimitAuthorized == true)
+        && data.rectifiedBy is string
+        && data.rectifiedBy.size() <= 120
+        && data.rectifiedAt is string
+        && data.rectifiedAt.size() <= 40
+        && data.rectificationReason is string
+        && data.rectificationReason.size() <= 300
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // --- Collection Rules ---
@@ -1256,12 +1550,70 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().isTestData == existing().isTestData
         && incoming().updatedAt == request.time
-        && isValidDeliveryAuditGrowth()
+        && incoming().auditTrail.size() <= 30
         && (
-          isValidDeliveryDepartureUpdate()
-          || isValidDeliveryOutcomeUpdate()
-          || isValidDeliveryInterruptionUpdate()
-          || isValidDeliveryCorrectionUpdate()
+          incoming().auditTrail.size() > existing().auditTrail.size()
+          || existing().auditTrail.size() == 30
+        )
+        && (
+          // Action 1: Confirm departure from bakery
+          (
+            existing().status == 'preparacao'
+            && incoming().status == 'em_distribuicao'
+            && incoming().departedAt.size() >= 10
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'distributorId', 'distributorName', 'departedAt', 'notes',
+              'status', 'auditTrail', 'updatedAt'
+            ])
+          )
+          // Action 2: Record partial or concluded delivery outcome
+          || (
+            existing().status in ['em_distribuicao', 'entrega_parcial']
+            && (
+              (
+                incoming().status == 'entrega_parcial'
+                && incoming().deliveredAt.size() >= 10
+              )
+              || isValidDeliveryConclusion(incoming())
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'distributorId', 'distributorName', 'status', 'deliveredAt', 'receivedBy',
+              'notes', 'hasDivergence', 'divergenceSummary', 'overLimitAuthorized',
+              'overLimitJustification', 'totalDeliveredQty', 'totalPendingQty',
+              'auditTrail', 'updatedAt'
+            ])
+          )
+          // Action 3: Interrupt active delivery
+          || (
+            existing().status in ['preparacao', 'em_distribuicao', 'entrega_parcial']
+            && incoming().status == 'distribuicao_interrompida'
+            && incoming().interruptionReason.size() >= 5
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'interruptionReason', 'notes', 'auditTrail', 'updatedAt'
+            ])
+          )
+          // Action 4: Audited correction after delivery conclusion
+          || (
+            existing().status in ['entregue', 'entregue_com_divergencia']
+            && (
+              (
+                incoming().status == 'entrega_parcial'
+                && incoming().deliveredAt.size() >= 10
+              )
+              || isValidDeliveryConclusion(incoming())
+            )
+            && incoming().correctionCount == existing().correctionCount + 1
+            && incoming().lastCorrectedBy.size() >= 2
+            && incoming().lastCorrectedAt.size() >= 10
+            && incoming().lastCorrectionReason.size() >= 5
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'deliveredAt', 'receivedBy', 'notes', 'hasDivergence',
+              'divergenceSummary', 'overLimitAuthorized', 'overLimitJustification',
+              'totalDeliveredQty', 'totalPendingQty', 'correctionCount',
+              'lastCorrectedBy', 'lastCorrectedAt', 'lastCorrectionReason',
+              'auditTrail', 'updatedAt'
+            ])
+          )
         );
 
       allow delete: if isEmailVerified()
@@ -1338,6 +1690,344 @@ service cloud.firestore {
             ])
           )
         );
+
+      allow delete: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+
+    match /delivery_conferences/{conferenceId} {
+      allow get: if isEmailVerified()
+        && isValidId(conferenceId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(conferenceId)
+        && isValidDeliveryConference(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().rectificationCount == 0
+        && incoming().lastRectifiedBy == ''
+        && incoming().lastRectifiedAt == ''
+        && incoming().lastRectificationReason == ''
+        && exists(/databases/$(database)/documents/deliveries/$(incoming().deliveryId))
+        && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.deliveryNoteId == incoming().deliveryNoteId
+        && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.orderId == incoming().orderId
+        && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.clientId == incoming().clientId
+        && (
+          incoming().status == 'em_conferencia'
+          || (
+            incoming().status in ['conferida', 'com_divergencia']
+            && isValidConferenceConfirmation(incoming())
+            && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.status in ['entregue', 'entregue_com_divergencia']
+          )
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(conferenceId)
+        && isValidDeliveryConference(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().deliveryId == existing().deliveryId
+        && incoming().deliveryNoteId == existing().deliveryNoteId
+        && incoming().orderId == existing().orderId
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && incoming().auditTrail.size() <= 30
+        && (
+          incoming().auditTrail.size() > existing().auditTrail.size()
+          || existing().auditTrail.size() == 30
+        )
+        && (
+          // Action 1: Save draft conference
+          (
+            existing().status == 'em_conferencia'
+            && incoming().status == 'em_conferencia'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveryStatusSnapshot', 'responsibleName', 'conferredAt', 'notes',
+              'hasDivergence', 'divergenceSummary', 'overLimitAuthorized',
+              'overLimitJustification', 'totalDeliveredQty', 'totalReturnedQty',
+              'totalPendingQty', 'totalDifferenceQty', 'auditTrail', 'updatedAt'
+            ])
+          )
+          // Action 2: Confirm final conference (only when Stage 5 delivery is concluded)
+          || (
+            existing().status == 'em_conferencia'
+            && incoming().status in ['conferida', 'com_divergencia']
+            && isValidConferenceConfirmation(incoming())
+            && get(/databases/$(database)/documents/deliveries/$(existing().deliveryId)).data.ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/deliveries/$(existing().deliveryId)).data.status in ['entregue', 'entregue_com_divergencia']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveryStatusSnapshot', 'status', 'responsibleName', 'conferredAt', 'notes',
+              'hasDivergence', 'divergenceSummary', 'overLimitAuthorized',
+              'overLimitJustification', 'totalDeliveredQty', 'totalReturnedQty',
+              'totalPendingQty', 'totalDifferenceQty', 'auditTrail', 'updatedAt'
+            ])
+          )
+          // Action 3: Audited rectification after confirmation
+          || (
+            existing().status in ['conferida', 'com_divergencia', 'retificada']
+            && incoming().status == 'retificada'
+            && isValidConferenceConfirmation(incoming())
+            && get(/databases/$(database)/documents/deliveries/$(existing().deliveryId)).data.ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/deliveries/$(existing().deliveryId)).data.status in ['entregue', 'entregue_com_divergencia']
+            && incoming().rectificationCount == existing().rectificationCount + 1
+            && incoming().lastRectifiedBy.size() >= 2
+            && incoming().lastRectifiedAt.size() >= 10
+            && incoming().lastRectificationReason.size() >= 5
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveryStatusSnapshot', 'status', 'responsibleName', 'conferredAt', 'notes',
+              'hasDivergence', 'divergenceSummary', 'overLimitAuthorized',
+              'overLimitJustification', 'totalDeliveredQty', 'totalReturnedQty',
+              'totalPendingQty', 'totalDifferenceQty', 'rectificationCount',
+              'lastRectifiedBy', 'lastRectifiedAt', 'lastRectificationReason',
+              'auditTrail', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(conferenceId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+
+    match /delivery_conference_items/{itemId} {
+      allow get: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidDeliveryConferenceItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/delivery_conferences/$(incoming().conferenceId))
+            && get(/databases/$(database)/documents/delivery_conferences/$(incoming().conferenceId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/delivery_conferences/$(incoming().conferenceId))
+            && getAfter(/databases/$(database)/documents/delivery_conferences/$(incoming().conferenceId)).data.ownerId == request.auth.uid
+          )
+        )
+        && (
+          (
+            exists(/databases/$(database)/documents/products/$(incoming().productId))
+            && get(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/products/$(incoming().productId))
+            && getAfter(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          )
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidDeliveryConferenceItem(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().conferenceId == existing().conferenceId
+        && incoming().deliveryId == existing().deliveryId
+        && incoming().deliveryItemId == existing().deliveryItemId
+        && incoming().orderId == existing().orderId
+        && incoming().productId == existing().productId
+        && incoming().dispatchedQty == existing().dispatchedQty
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Edit line while conference is in draft ('em_conferencia')
+          (
+            get(/databases/$(database)/documents/delivery_conferences/$(existing().conferenceId)).data.status == 'em_conferencia'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveredQty', 'returnedQty', 'pendingQty', 'differenceQty',
+              'overLimitAuthorized', 'divergenceReason', 'itemNotes', 'updatedAt'
+            ])
+          )
+          // Action 2: Audited rectification after confirmation
+          || (
+            get(/databases/$(database)/documents/delivery_conferences/$(existing().conferenceId)).data.status in ['conferida', 'com_divergencia', 'retificada']
+            && incoming().rectifiedBy.size() >= 2
+            && incoming().rectifiedAt.size() >= 10
+            && incoming().rectificationReason.size() >= 5
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveredQty', 'returnedQty', 'pendingQty', 'differenceQty',
+              'overLimitAuthorized', 'divergenceReason', 'itemNotes',
+              'rectifiedBy', 'rectifiedAt', 'rectificationReason', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+
+    match /returns/{returnId} {
+      allow get: if isEmailVerified()
+        && isValidId(returnId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(returnId)
+        && isValidReturn(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().status == 'ativa'
+        && incoming().rectificationCount == 0
+        && incoming().lastRectifiedBy == ''
+        && incoming().lastRectifiedAt == ''
+        && incoming().lastRectificationReason == ''
+        && exists(/databases/$(database)/documents/deliveries/$(incoming().deliveryId))
+        && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.deliveryNoteId == incoming().deliveryNoteId
+        && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.orderId == incoming().orderId
+        && get(/databases/$(database)/documents/deliveries/$(incoming().deliveryId)).data.clientId == incoming().clientId;
+
+      // Return operational records only allow strictly audited rectifications (never silent updates or annulment)
+      allow update: if isEmailVerified()
+        && isValidId(returnId)
+        && isValidReturn(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().conferenceId == existing().conferenceId
+        && incoming().deliveryId == existing().deliveryId
+        && incoming().deliveryCode == existing().deliveryCode
+        && incoming().deliveryNoteId == existing().deliveryNoteId
+        && incoming().deliveryNoteCode == existing().deliveryNoteCode
+        && incoming().orderId == existing().orderId
+        && incoming().orderCode == existing().orderCode
+        && incoming().clientId == existing().clientId
+        && incoming().clientCode == existing().clientCode
+        && incoming().clientName == existing().clientName
+        && incoming().route == existing().route
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && incoming().auditTrail.size() <= 30
+        && (
+          incoming().auditTrail.size() > existing().auditTrail.size()
+          || existing().auditTrail.size() == 30
+        )
+        && (!('status' in existing()) || existing().status in ['ativa', 'retificada'])
+        && incoming().status == 'retificada'
+        && (
+          (!('rectificationCount' in existing()) && incoming().rectificationCount == 1)
+          || (
+            'rectificationCount' in existing()
+            && existing().rectificationCount is number
+            && incoming().rectificationCount == existing().rectificationCount + 1
+          )
+        )
+        && incoming().lastRectifiedBy.size() >= 2
+        && incoming().lastRectifiedAt.size() >= 10
+        && incoming().lastRectificationReason.size() >= 5
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reason', 'returnedAt', 'responsibleName', 'notes',
+          'itemCount', 'totalReturnedQty', 'productSummary',
+          'rectificationCount', 'lastRectifiedBy', 'lastRectifiedAt',
+          'lastRectificationReason', 'auditTrail', 'updatedAt'
+        ]);
+
+      allow delete: if isEmailVerified()
+        && isValidId(returnId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+
+    match /return_items/{itemId} {
+      allow get: if isEmailVerified()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidReturnItem(incoming())
+        && incoming().returnedQty > 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/returns/$(incoming().returnId))
+            && get(/databases/$(database)/documents/returns/$(incoming().returnId)).data.ownerId == request.auth.uid
+            && get(/databases/$(database)/documents/returns/$(incoming().returnId)).data.deliveryId == incoming().deliveryId
+          ) || (
+            existsAfter(/databases/$(database)/documents/returns/$(incoming().returnId))
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().returnId)).data.ownerId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().returnId)).data.deliveryId == incoming().deliveryId
+          )
+        )
+        && (
+          (
+            exists(/databases/$(database)/documents/products/$(incoming().productId))
+            && get(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          ) || (
+            existsAfter(/databases/$(database)/documents/products/$(incoming().productId))
+            && getAfter(/databases/$(database)/documents/products/$(incoming().productId)).data.ownerId == request.auth.uid
+          )
+        )
+        && (
+          (
+            incoming().rectifiedBy == ''
+            && incoming().rectifiedAt == ''
+            && incoming().rectificationReason == ''
+          ) || (
+            incoming().rectifiedBy.size() >= 2
+            && incoming().rectifiedAt.size() >= 10
+            && incoming().rectificationReason.size() >= 5
+            && existsAfter(/databases/$(database)/documents/returns/$(incoming().returnId))
+            && getAfter(/databases/$(database)/documents/returns/$(incoming().returnId)).data.status == 'retificada'
+          )
+        );
+
+      allow update: if isEmailVerified()
+        && isValidId(itemId)
+        && isValidReturnItem(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().returnId == existing().returnId
+        && incoming().deliveryId == existing().deliveryId
+        && incoming().deliveryItemId == existing().deliveryItemId
+        && incoming().productId == existing().productId
+        && incoming().internalCode == existing().internalCode
+        && incoming().primaveraRef == existing().primaveraRef
+        && incoming().productName == existing().productName
+        && incoming().category == existing().category
+        && incoming().unit == existing().unit
+        && incoming().dispatchedQty == existing().dispatchedQty
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/returns/$(existing().returnId))
+        && getAfter(/databases/$(database)/documents/returns/$(existing().returnId)).data.ownerId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/returns/$(existing().returnId)).data.deliveryId == existing().deliveryId
+        && getAfter(/databases/$(database)/documents/returns/$(existing().returnId)).data.status == 'retificada'
+        && incoming().rectifiedBy.size() >= 2
+        && incoming().rectifiedAt.size() >= 10
+        && incoming().rectificationReason.size() >= 5
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'returnedQty', 'reason', 'itemNotes', 'overLimitAuthorized',
+          'rectifiedBy', 'rectifiedAt', 'rectificationReason', 'updatedAt'
+        ]);
 
       allow delete: if isEmailVerified()
         && isValidId(itemId)

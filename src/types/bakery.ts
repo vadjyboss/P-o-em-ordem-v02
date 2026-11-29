@@ -722,5 +722,298 @@ export interface DashboardDeliveryMetrics {
   totalDeliveredQty: number;
 }
 
+export const CONFERENCE_STATUS_LIST = [
+  'pendente',
+  'em_conferencia',
+  'com_divergencia',
+  'conferida',
+  'retificada',
+] as const;
+
+export type ConferenceStatus = (typeof CONFERENCE_STATUS_LIST)[number];
+
+export const CONFERENCE_STATUS_LABELS: Record<ConferenceStatus, string> = {
+  pendente: 'Pendente',
+  em_conferencia: 'Em conferência',
+  com_divergencia: 'Com divergência',
+  conferida: 'Conferida',
+  retificada: 'Retificada',
+};
+
+export function isConferenceConfirmed(status: ConferenceStatus): boolean {
+  return (
+    status === 'conferida' ||
+    status === 'com_divergencia' ||
+    status === 'retificada'
+  );
+}
+
+export const RETURN_REASON_LIST = [
+  'cliente_recusou',
+  'produto_danificado',
+  'produto_incorreto',
+  'quantidade_excedente',
+  'cliente_ausente',
+  'produto_nao_vendido',
+  'outro',
+] as const;
+
+export type ReturnReason = (typeof RETURN_REASON_LIST)[number];
+
+export const RETURN_REASON_LABELS: Record<ReturnReason, string> = {
+  cliente_recusou: 'Cliente recusou',
+  produto_danificado: 'Produto danificado',
+  produto_incorreto: 'Produto incorreto',
+  quantidade_excedente: 'Quantidade excedente',
+  cliente_ausente: 'Cliente ausente',
+  produto_nao_vendido: 'Produto não vendido',
+  outro: 'Outro motivo',
+};
+
+export const CONFERENCE_DIVERGENCE_REASONS = [
+  ...DELIVERY_DIVERGENCE_REASONS,
+  'cliente_recusou',
+  'produto_incorreto',
+  'quantidade_excedente',
+  'produto_nao_vendido',
+] as const;
+
+export type ConferenceDivergenceReason =
+  (typeof CONFERENCE_DIVERGENCE_REASONS)[number];
+
+export interface DeliveryConferenceRecord {
+  id: string;
+  ownerId: string;
+  code: string;
+  deliveryId: string;
+  deliveryCode: string;
+  deliveryNoteId: string;
+  deliveryNoteCode: string;
+  orderId: string;
+  orderCode: string;
+  clientId: string;
+  clientCode: string;
+  clientName: string;
+  route: string;
+  orderDate: string;
+  shift: OrderShift;
+  distributorName: string;
+  deliveryStatusSnapshot: DeliveryStatus;
+  status: Exclude<ConferenceStatus, 'pendente'>;
+  responsibleName: string;
+  conferredAt: string;
+  notes: string;
+  hasDivergence: boolean;
+  divergenceSummary: string;
+  overLimitAuthorized: boolean;
+  overLimitJustification: string;
+  itemCount: number;
+  totalDispatchedQty: number;
+  totalDeliveredQty: number;
+  totalReturnedQty: number;
+  totalPendingQty: number;
+  totalDifferenceQty: number;
+  rectificationCount: number;
+  lastRectifiedBy: string;
+  lastRectifiedAt: string;
+  lastRectificationReason: string;
+  auditTrail: string[];
+  isTestData: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DeliveryConferenceItemRecord {
+  id: string;
+  ownerId: string;
+  conferenceId: string;
+  deliveryId: string;
+  deliveryItemId: string;
+  orderId: string;
+  productId: string;
+  internalCode: string;
+  primaveraRef: string;
+  productName: string;
+  category: ProductCategory;
+  unit: ProductUnit;
+  dispatchedQty: number;
+  deliveredQty: number;
+  returnedQty: number;
+  pendingQty: number;
+  differenceQty: number;
+  overLimitAuthorized: boolean;
+  divergenceReason: '' | ConferenceDivergenceReason;
+  itemNotes: string;
+  rectifiedBy: string;
+  rectifiedAt: string;
+  rectificationReason: string;
+  isTestData: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export const RETURN_STATUS_LIST = ['ativa', 'retificada'] as const;
+
+export type ReturnStatus = (typeof RETURN_STATUS_LIST)[number];
+
+export const RETURN_STATUS_LABELS: Record<ReturnStatus, string> = {
+  ativa: 'Ativa',
+  retificada: 'Retificada',
+};
+
+export interface ReturnRecord {
+  id: string;
+  ownerId: string;
+  code: string;
+  conferenceId: string;
+  deliveryId: string;
+  deliveryCode: string;
+  deliveryNoteId: string;
+  deliveryNoteCode: string;
+  orderId: string;
+  orderCode: string;
+  clientId: string;
+  clientCode: string;
+  clientName: string;
+  route: string;
+  status: ReturnStatus;
+  reason: ReturnReason;
+  returnedAt: string;
+  responsibleName: string;
+  notes: string;
+  itemCount: number;
+  totalReturnedQty: number;
+  productSummary: string;
+  rectificationCount: number;
+  lastRectifiedBy: string;
+  lastRectifiedAt: string;
+  lastRectificationReason: string;
+  auditTrail: string[];
+  isTestData: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ReturnItemRecord {
+  id: string;
+  ownerId: string;
+  returnId: string;
+  deliveryId: string;
+  deliveryItemId: string;
+  productId: string;
+  internalCode: string;
+  primaveraRef: string;
+  productName: string;
+  category: ProductCategory;
+  unit: ProductUnit;
+  dispatchedQty: number;
+  returnedQty: number;
+  reason: ReturnReason;
+  itemNotes: string;
+  overLimitAuthorized: boolean;
+  rectifiedBy: string;
+  rectifiedAt: string;
+  rectificationReason: string;
+  isTestData: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ConferenceLineInput {
+  conferenceItemId?: string;
+  deliveryItemId: string;
+  productId: string;
+  internalCode: string;
+  primaveraRef: string;
+  productName: string;
+  category: ProductCategory;
+  unit: ProductUnit;
+  dispatchedQty: number;
+  deliveredQty: number;
+  returnedQty: number;
+  overLimitAuthorized: boolean;
+  divergenceReason: '' | ConferenceDivergenceReason;
+  itemNotes: string;
+}
+
+export interface ConferenceSaveInput {
+  code: string;
+  responsibleName: string;
+  conferredAt: string;
+  notes: string;
+  overLimitAuthorized: boolean;
+  overLimitJustification: string;
+  lines: ConferenceLineInput[];
+}
+
+export interface ConferenceRectifyInput extends ConferenceSaveInput {
+  rectificationReason: string;
+  rectifiedBy: string;
+}
+
+export interface ReturnLineInput {
+  returnItemId?: string;
+  deliveryItemId: string;
+  productId: string;
+  internalCode: string;
+  primaveraRef: string;
+  productName: string;
+  category: ProductCategory;
+  unit: ProductUnit;
+  dispatchedQty: number;
+  returnedQty: number;
+  itemNotes: string;
+  overLimitAuthorized: boolean;
+}
+
+export interface ReturnCreateInput {
+  code: string;
+  conferenceId: string;
+  deliveryId: string;
+  reason: ReturnReason;
+  returnedAt: string;
+  responsibleName: string;
+  notes: string;
+  overLimitAuthorized: boolean;
+  overLimitJustification: string;
+  lines: ReturnLineInput[];
+}
+
+export interface ReturnRectifyInput {
+  reason: ReturnReason;
+  returnedAt: string;
+  responsibleName: string;
+  notes: string;
+  overLimitAuthorized: boolean;
+  overLimitJustification: string;
+  rectifiedBy: string;
+  rectificationReason: string;
+  lines: ReturnLineInput[];
+}
+
+export interface ConferenceRowSummary {
+  delivery: DeliveryRecord;
+  conference: DeliveryConferenceRecord | null;
+  effectiveStatus: ConferenceStatus;
+  deliveryItems: DeliveryItemRecord[];
+  conferenceItems: DeliveryConferenceItemRecord[];
+  deliveryReturns: ReturnRecord[];
+  totalDispatchedQty: number;
+  totalDeliveredQty: number;
+  totalReturnedQty: number;
+  totalPendingQty: number;
+  totalDifferenceQty: number;
+  canConfirmFinal: boolean;
+  confirmBlockReason: string;
+}
+
+export interface DashboardConferenceMetrics {
+  pendingConferencesCount: number;
+  completedConferencesCount: number;
+  divergentConferencesCount: number;
+  totalReturnedProductsQty: number;
+}
+
+
 
 

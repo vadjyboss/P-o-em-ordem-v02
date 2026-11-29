@@ -284,8 +284,13 @@ import {
 import {ORDER_STATUS_TRANSITIONS} from './src/types/bakery';
 
 const REQ_TIME = '__SERVER_TIMESTAMP__';
+const EXISTING_TS = '__EXISTING_TIMESTAMP__';
 const OWNER_UID = 'rmZGnhgbPecr9Ru8f6bYt2EDTLX2';
 const OTHER_UID = 'user_other_999';
+
+function isTimestampSentinel(val: unknown): boolean {
+  return val === REQ_TIME || val === EXISTING_TS;
+}
 
 function isValidIdRule(id: unknown): id is string {
   return (
@@ -335,6 +340,13 @@ function diffAffectedKeys(
   return changed;
 }
 
+function simulateMergeUpdate(
+  existing: Record<string, any>,
+  patch: Record<string, any>
+): Record<string, any> {
+  return {...existing, ...patch};
+}
+
 function isValidDeliveryRule(data: Record<string, any>, authUid: string): boolean {
   return (
     hasExactKeys(data, DELIVERY_KEYS) &&
@@ -368,6 +380,7 @@ function isValidDeliveryRule(data: Record<string, any>, authUid: string): boolea
     data.route.length >= 2 &&
     data.route.length <= 60 &&
     typeof data.orderDate === 'string' &&
+    data.orderDate.length === 10 &&
     /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(data.orderDate) &&
     ['manha', 'tarde'].includes(data.shift) &&
     isValidIdRule(data.distributorId) &&
@@ -400,20 +413,25 @@ function isValidDeliveryRule(data: Record<string, any>, authUid: string): boolea
     typeof data.interruptionReason === 'string' &&
     data.interruptionReason.length <= 300 &&
     typeof data.itemCount === 'number' &&
+    Number.isFinite(data.itemCount) &&
     data.itemCount >= 1 &&
     data.itemCount <= 500 &&
     typeof data.totalDispatchedQty === 'number' &&
+    Number.isFinite(data.totalDispatchedQty) &&
     data.totalDispatchedQty > 0 &&
     data.totalDispatchedQty <= 10000000 &&
     typeof data.totalDeliveredQty === 'number' &&
+    Number.isFinite(data.totalDeliveredQty) &&
     data.totalDeliveredQty >= 0 &&
     data.totalDeliveredQty <= 10000000 &&
     (data.totalDeliveredQty <= data.totalDispatchedQty ||
       data.overLimitAuthorized === true) &&
     typeof data.totalPendingQty === 'number' &&
+    Number.isFinite(data.totalPendingQty) &&
     data.totalPendingQty >= 0 &&
     data.totalPendingQty <= 10000000 &&
     typeof data.correctionCount === 'number' &&
+    Number.isFinite(data.correctionCount) &&
     data.correctionCount >= 0 &&
     data.correctionCount <= 100 &&
     typeof data.lastCorrectedBy === 'string' &&
@@ -427,8 +445,8 @@ function isValidDeliveryRule(data: Record<string, any>, authUid: string): boolea
     data.auditTrail.length <= 30 &&
     typeof data.auditTrail[0] === 'string' &&
     typeof data.isTestData === 'boolean' &&
-    typeof data.createdAt === 'string' &&
-    typeof data.updatedAt === 'string'
+    isTimestampSentinel(data.createdAt) &&
+    isTimestampSentinel(data.updatedAt)
   );
 }
 
@@ -474,12 +492,9 @@ export function evaluateDeliveryUpdateRule(
   }
 
   const auditOk =
-    (existing.auditTrail.length < 30 &&
-      incoming.auditTrail.length > existing.auditTrail.length) ||
-    (existing.auditTrail.length === 30 &&
-      incoming.auditTrail.length === 30 &&
-      typeof incoming.auditTrail[0] === 'string' &&
-      incoming.auditTrail[0] !== existing.auditTrail[0]);
+    incoming.auditTrail.length <= 30 &&
+    (incoming.auditTrail.length > existing.auditTrail.length ||
+      existing.auditTrail.length === 30);
   if (!auditOk) return false;
 
   const affected = diffAffectedKeys(existing, incoming);
@@ -569,6 +584,31 @@ export function evaluateDeliveryItemUpdateRule(
   if (!hasExactKeys(incoming, DELIVERY_ITEM_KEYS)) return false;
   if (incoming.ownerId !== auth.uid || existing.ownerId !== auth.uid) return false;
   if (
+    !isValidIdRule(incoming.deliveryId) ||
+    !isValidIdRule(incoming.deliveryNoteId) ||
+    !isValidIdRule(incoming.orderId) ||
+    !isValidIdRule(incoming.productId) ||
+    typeof incoming.deliveryNoteItemId !== 'string' ||
+    incoming.deliveryNoteItemId.length > 128 ||
+    typeof incoming.internalCode !== 'string' ||
+    incoming.internalCode.length > 32 ||
+    typeof incoming.primaveraRef !== 'string' ||
+    incoming.primaveraRef.length > 40 ||
+    typeof incoming.productName !== 'string' ||
+    incoming.productName.length < 2 ||
+    incoming.productName.length > 120 ||
+    ![
+      'Pão Tradicional',
+      'Pão Especial',
+      'Pastelaria',
+      'Salgados',
+      'Bolos & Encomendas',
+    ].includes(incoming.category) ||
+    !['Unidade', 'Kg', 'Dúzia', 'Tabuleiro', 'Saco'].includes(incoming.unit)
+  ) {
+    return false;
+  }
+  if (
     incoming.deliveryId !== existing.deliveryId ||
     incoming.deliveryNoteId !== existing.deliveryNoteId ||
     incoming.deliveryNoteItemId !== existing.deliveryNoteItemId ||
@@ -577,12 +617,48 @@ export function evaluateDeliveryItemUpdateRule(
     incoming.dispatchedQty !== existing.dispatchedQty ||
     incoming.createdAt !== existing.createdAt ||
     incoming.isTestData !== existing.isTestData ||
+    !isTimestampSentinel(incoming.createdAt) ||
     incoming.updatedAt !== REQ_TIME
   ) {
     return false;
   }
-  if (incoming.deliveredQty < 0 || incoming.deliveredQty > 100000) return false;
-  if (incoming.pendingQty < 0 || incoming.pendingQty > 100000) return false;
+  if (
+    typeof incoming.dispatchedQty !== 'number' ||
+    !Number.isFinite(incoming.dispatchedQty) ||
+    incoming.dispatchedQty <= 0 ||
+    incoming.dispatchedQty > 100000 ||
+    typeof incoming.deliveredQty !== 'number' ||
+    !Number.isFinite(incoming.deliveredQty) ||
+    incoming.deliveredQty < 0 ||
+    incoming.deliveredQty > 100000 ||
+    typeof incoming.pendingQty !== 'number' ||
+    !Number.isFinite(incoming.pendingQty) ||
+    incoming.pendingQty < 0 ||
+    incoming.pendingQty > 100000 ||
+    typeof incoming.isRecorded !== 'boolean' ||
+    ![
+      '',
+      'cliente_ausente',
+      'recusa_cliente',
+      'falta_produto',
+      'produto_danificado',
+      'quantidade_incorreta',
+      'devolucao_no_momento',
+      'outro',
+    ].includes(incoming.divergenceReason) ||
+    typeof incoming.divergenceNotes !== 'string' ||
+    incoming.divergenceNotes.length > 250 ||
+    typeof incoming.overLimitAuthorized !== 'boolean' ||
+    typeof incoming.correctedBy !== 'string' ||
+    incoming.correctedBy.length > 120 ||
+    typeof incoming.correctedAt !== 'string' ||
+    incoming.correctedAt.length > 40 ||
+    typeof incoming.correctionReason !== 'string' ||
+    incoming.correctionReason.length > 300 ||
+    typeof incoming.isTestData !== 'boolean'
+  ) {
+    return false;
+  }
   if (
     !(
       incoming.deliveredQty <= incoming.dispatchedQty ||
@@ -677,8 +753,8 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     lastCorrectionReason: '',
     auditTrail: ['2026-11-25T06:15:00Z · Saída confirmada'],
     isTestData: false,
-    createdAt: 'CREATED_TS',
-    updatedAt: 'CREATED_TS',
+    createdAt: EXISTING_TS,
+    updatedAt: EXISTING_TS,
   };
   const baseItem: Record<string, any> = {
     ownerId: OWNER_UID,
@@ -703,11 +779,11 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     correctedAt: '',
     correctionReason: '',
     isTestData: false,
-    createdAt: 'CREATED_TS',
-    updatedAt: 'CREATED_TS',
+    createdAt: EXISTING_TS,
+    updatedAt: EXISTING_TS,
   };
 
-  // 1. Conclusão normal de entrega
+  // 1. Conclusão normal de entrega (partial merge)
   const normal = evaluateDeliveryOutcome(
     [
       {
@@ -732,30 +808,29 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
       baseDelivery,
-      {
-        ...baseDelivery,
+      simulateMergeUpdate(baseDelivery, {
         status: normal.status,
         deliveredAt: '2026-11-25T07:20',
-        receivedBy: 'João Pereira',
+        receivedBy: 'Recebedor Teste',
         hasDivergence: normal.hasDivergence,
         divergenceSummary: normal.divergenceSummary,
         totalDeliveredQty: normal.totalDeliveredQty,
         totalPendingQty: normal.totalPendingQty,
         auditTrail: [...baseDelivery.auditTrail, 'Entrega concluída'],
         updatedAt: REQ_TIME,
-      },
+      }),
       authOk
     ),
     true
   );
   checks.push('1. Conclusão normal de entrega');
 
-  // 2. Conclusão com divergência e motivo obrigatório
+  // 2. Conclusão com divergência e motivo obrigatório (partial merge)
   const missingReason = validateDeliveryOutcomeInput({
-    distributorId: 'dist_carlos',
-    distributorName: 'Carlos Mendes',
+    distributorId: 'dist_operador',
+    distributorName: 'Distribuidor Teste',
     deliveredAt: '2026-11-25T07:25',
-    receivedBy: 'João Pereira',
+    receivedBy: 'Recebedor Teste',
     notes: '',
     overLimitAuthorized: false,
     overLimitJustification: '',
@@ -801,29 +876,48 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
       baseDelivery,
-      {
-        ...baseDelivery,
+      simulateMergeUpdate(baseDelivery, {
         status: divOutcome.status,
         deliveredAt: '2026-11-25T07:25',
-        receivedBy: 'João Pereira',
+        receivedBy: 'Recebedor Teste',
         hasDivergence: divOutcome.hasDivergence,
         divergenceSummary: divOutcome.divergenceSummary,
         totalDeliveredQty: divOutcome.totalDeliveredQty,
         totalPendingQty: divOutcome.totalPendingQty,
         auditTrail: [...baseDelivery.auditTrail, 'Entrega com divergência'],
         updatedAt: REQ_TIME,
-      },
+      }),
       authOk
     ),
     true
   );
-  checks.push('2. Conclusão com divergência e motivo obrigatório');
+  // Entrega parcial (partial merge)
+  assert.equal(
+    evaluateDeliveryUpdateRule(
+      'dist_b30f339b5d5344d8',
+      baseDelivery,
+      simulateMergeUpdate(baseDelivery, {
+        status: 'entrega_parcial',
+        deliveredAt: '2026-11-25T07:25',
+        receivedBy: '',
+        hasDivergence: true,
+        divergenceSummary: 'Entrega parcial em curso',
+        totalDeliveredQty: 30,
+        totalPendingQty: 20,
+        auditTrail: [...baseDelivery.auditTrail, 'Entrega parcial registada'],
+        updatedAt: REQ_TIME,
+      }),
+      authOk
+    ),
+    true
+  );
+  checks.push('2. Conclusão com divergência e entrega parcial');
 
-  // 3. Bloqueio quando falta o destinatário ou existem quantidades inválidas
+  // 3. Bloqueio por falta de destinatário, quantidades inválidas, imutabilidade e timestamp
   assert.ok(
     validateDeliveryOutcomeInput({
-      distributorId: 'dist_carlos',
-      distributorName: 'Carlos Mendes',
+      distributorId: 'dist_operador',
+      distributorName: 'Distribuidor Teste',
       deliveredAt: '2026-11-25T07:25',
       receivedBy: '',
       notes: '',
@@ -851,8 +945,7 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
       baseDelivery,
-      {
-        ...baseDelivery,
+      simulateMergeUpdate(baseDelivery, {
         status: 'entregue',
         deliveredAt: '2026-11-25T07:25',
         receivedBy: '',
@@ -860,7 +953,7 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
         totalPendingQty: 0,
         auditTrail: [...baseDelivery.auditTrail, 'sem recebedor'],
         updatedAt: REQ_TIME,
-      },
+      }),
       authOk
     ),
     false
@@ -869,11 +962,10 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
       baseDelivery,
-      {
-        ...baseDelivery,
+      simulateMergeUpdate(baseDelivery, {
         status: 'entregue_com_divergencia',
         deliveredAt: '2026-11-25T07:25',
-        receivedBy: 'João Pereira',
+        receivedBy: 'Recebedor Teste',
         hasDivergence: true,
         divergenceSummary: 'Excesso sem autorização',
         overLimitAuthorized: false,
@@ -881,28 +973,67 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
         totalPendingQty: 0,
         auditTrail: [...baseDelivery.auditTrail, 'excesso inválido'],
         updatedAt: REQ_TIME,
-      },
+      }),
       authOk
     ),
     false
   );
-  checks.push('3. Bloqueio por falta de destinatário ou quantidades inválidas');
-
-  // 4. Bloqueio de utilizador sem autorização
   assert.equal(
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
       baseDelivery,
-      {
-        ...baseDelivery,
+      simulateMergeUpdate(baseDelivery, {
+        code: 'DIST-FORGED-999',
         status: 'entregue',
         deliveredAt: '2026-11-25T07:25',
-        receivedBy: 'João Pereira',
+        receivedBy: 'Recebedor Teste',
         totalDeliveredQty: 50,
         totalPendingQty: 0,
-        auditTrail: [...baseDelivery.auditTrail, 'cross-tenant'],
+        auditTrail: [...baseDelivery.auditTrail, 'immutable code'],
         updatedAt: REQ_TIME,
-      },
+      }),
+      authOk
+    ),
+    false
+  );
+  assert.equal(
+    evaluateDeliveryUpdateRule(
+      'dist_b30f339b5d5344d8',
+      baseDelivery,
+      simulateMergeUpdate(baseDelivery, {
+        status: 'entregue',
+        deliveredAt: '2026-11-25T07:25',
+        receivedBy: 'Recebedor Teste',
+        totalDeliveredQty: 50,
+        totalPendingQty: 0,
+        auditTrail: [...baseDelivery.auditTrail, 'stale timestamp'],
+        updatedAt: EXISTING_TS,
+      }),
+      authOk
+    ),
+    false
+  );
+  checks.push('3. Bloqueio por destinatário, quantidades, imutabilidade e timestamp');
+
+  // 4. Bloqueio de utilizador sem autorização
+  const validMerge = simulateMergeUpdate(baseDelivery, {
+    status: 'entregue',
+    deliveredAt: '2026-11-25T07:25',
+    receivedBy: 'Recebedor Teste',
+    totalDeliveredQty: 50,
+    totalPendingQty: 0,
+    auditTrail: [...baseDelivery.auditTrail, 'conclusão'],
+    updatedAt: REQ_TIME,
+  });
+  assert.equal(
+    evaluateDeliveryUpdateRule('dist_b30f339b5d5344d8', baseDelivery, validMerge, null),
+    false
+  );
+  assert.equal(
+    evaluateDeliveryUpdateRule(
+      'dist_b30f339b5d5344d8',
+      baseDelivery,
+      validMerge,
       {uid: OTHER_UID, emailVerified: true}
     ),
     false
@@ -911,16 +1042,7 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
       baseDelivery,
-      {
-        ...baseDelivery,
-        status: 'entregue',
-        deliveredAt: '2026-11-25T07:25',
-        receivedBy: 'João Pereira',
-        totalDeliveredQty: 50,
-        totalPendingQty: 0,
-        auditTrail: [...baseDelivery.auditTrail, 'unverified'],
-        updatedAt: REQ_TIME,
-      },
+      validMerge,
       {uid: OWNER_UID, emailVerified: false}
     ),
     false
@@ -932,15 +1054,14 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     evaluateDeliveryItemUpdateRule(
       'di_1',
       baseItem,
-      {
-        ...baseItem,
+      simulateMergeUpdate(baseItem, {
         deliveredQty: 40,
         pendingQty: computePendingQty(50, 40),
         isRecorded: true,
         divergenceReason: 'recusa_cliente',
         divergenceNotes: 'Cliente ajustou pedido',
         updatedAt: REQ_TIME,
-      },
+      }),
       'em_distribuicao',
       authOk
     ),
@@ -954,20 +1075,20 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
 
   // 6. Preservação do histórico de auditoria (incluindo rotação no limite de 30)
   const thirtyTrail = Array.from({length: 30}, (_, i) => `entry_${i}`);
+  const thirtyDoc: Record<string, any> = {...baseDelivery, auditTrail: thirtyTrail};
   assert.equal(
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
-      {...baseDelivery, auditTrail: thirtyTrail},
-      {
-        ...baseDelivery,
+      thirtyDoc,
+      simulateMergeUpdate(thirtyDoc, {
         status: 'entregue',
         deliveredAt: '2026-11-25T07:25',
-        receivedBy: 'João Pereira',
+        receivedBy: 'Recebedor Teste',
         totalDeliveredQty: 50,
         totalPendingQty: 0,
         auditTrail: [...thirtyTrail.slice(-29), 'entry_30_conclusao'],
         updatedAt: REQ_TIME,
-      },
+      }),
       authOk
     ),
     true
@@ -976,28 +1097,27 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
       baseDelivery,
-      {
-        ...baseDelivery,
+      simulateMergeUpdate(baseDelivery, {
         status: 'entregue',
         deliveredAt: '2026-11-25T07:25',
-        receivedBy: 'João Pereira',
+        receivedBy: 'Recebedor Teste',
         totalDeliveredQty: 50,
         totalPendingQty: 0,
         auditTrail: baseDelivery.auditTrail,
         updatedAt: REQ_TIME,
-      },
+      }),
       authOk
     ),
     false
   );
   checks.push('6. Preservação do histórico de auditoria');
 
-  // 7. Impossibilidade de editar silenciosamente uma entrega concluída
-  const concluded = {
+  // 7. Impossibilidade de editar silenciosamente uma entrega concluída (e correção auditada)
+  const concluded: Record<string, any> = {
     ...baseDelivery,
     status: 'entregue',
     deliveredAt: '2026-11-25T07:20',
-    receivedBy: 'João Pereira',
+    receivedBy: 'Recebedor Teste',
     totalDeliveredQty: 50,
     totalPendingQty: 0,
     auditTrail: [...baseDelivery.auditTrail, 'Entrega concluída'],
@@ -1006,24 +1126,23 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
       concluded,
-      {
-        ...concluded,
+      simulateMergeUpdate(concluded, {
         notes: 'Edição silenciosa',
         auditTrail: [...concluded.auditTrail, 'silent'],
         updatedAt: REQ_TIME,
-      },
+      }),
       authOk
     ),
     false
   );
   const corrErrs = validateDeliveryCorrectionInput({
     deliveredAt: '2026-11-25T07:20',
-    receivedBy: 'João Pereira',
+    receivedBy: 'Recebedor Teste',
     notes: 'Correção justificada',
     overLimitAuthorized: false,
     overLimitJustification: '',
     correctionReason: 'Ajuste após conferência de retorno',
-    correctedBy: 'Carlos Mendes',
+    correctedBy: 'Distribuidor Teste',
     mode: 'concluir',
     lines: [
       {
@@ -1048,25 +1167,60 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     evaluateDeliveryUpdateRule(
       'dist_b30f339b5d5344d8',
       concluded,
-      {
-        ...concluded,
+      simulateMergeUpdate(concluded, {
         status: 'entregue_com_divergencia',
         hasDivergence: true,
         divergenceSummary: 'Pão de Água: entregue 48/50 (Quantidade expedida incorreta)',
         totalDeliveredQty: 48,
         totalPendingQty: 2,
         correctionCount: 1,
-        lastCorrectedBy: 'Carlos Mendes',
+        lastCorrectedBy: 'Distribuidor Teste',
         lastCorrectedAt: '2026-11-25T08:00:00Z',
         lastCorrectionReason: 'Ajuste após conferência de retorno',
         auditTrail: [...concluded.auditTrail, 'Correção auditada #1'],
         updatedAt: REQ_TIME,
-      },
+      }),
       authOk
     ),
     true
   );
   checks.push('7. Impossibilidade de edição silenciosa pós-conclusão');
+
+  // 8. Simulação de merge parcial para saída (Action 1) e interrupção (Action 3)
+  const prepDoc: Record<string, any> = {
+    ...baseDelivery,
+    status: 'preparacao',
+    departedAt: '',
+  };
+  assert.equal(
+    evaluateDeliveryUpdateRule(
+      'dist_b30f339b5d5344d8',
+      prepDoc,
+      simulateMergeUpdate(prepDoc, {
+        status: 'em_distribuicao',
+        departedAt: '2026-11-25T06:20',
+        auditTrail: [...prepDoc.auditTrail, 'Saída confirmada'],
+        updatedAt: REQ_TIME,
+      }),
+      authOk
+    ),
+    true
+  );
+  assert.equal(
+    evaluateDeliveryUpdateRule(
+      'dist_b30f339b5d5344d8',
+      baseDelivery,
+      simulateMergeUpdate(baseDelivery, {
+        status: 'distribuicao_interrompida',
+        interruptionReason: 'Viatura imobilizada em rota',
+        auditTrail: [...baseDelivery.auditTrail, 'Interrompida'],
+        updatedAt: REQ_TIME,
+      }),
+      authOk
+    ),
+    true
+  );
+  checks.push('8. Simulação de merge parcial (saída e interrupção)');
 
   return {passed: checks.length, checks};
 }

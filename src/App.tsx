@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useState} from 'react';
 import {AppShell} from './components/AppShell';
 import {ClientsView} from './components/ClientsView';
+import {ConferencesView} from './components/ConferencesView';
 import {DashboardView} from './components/DashboardView';
 import {DeliveryNotesView} from './components/DeliveryNotesView';
 import {DistributionsView} from './components/DistributionsView';
@@ -22,14 +23,20 @@ import {
   createOrderWithItems,
   createProduct,
   createProductionSheetWithItems,
+  createReturnWithItems,
   deleteOpenProductionSheet,
   ensureDemoDataSeeded,
   interruptDelivery,
   recordDeliveryOutcome,
+  rectifyDeliveryConference,
+  rectifyReturnWithItems,
   resetCapeVerdeTestData,
+  saveOrConfirmConference,
   saveProductionCountsBatch,
   subscribeClients,
   subscribeDeliveries,
+  subscribeDeliveryConferenceItems,
+  subscribeDeliveryConferences,
   subscribeDeliveryItems,
   subscribeDeliveryNoteItems,
   subscribeDeliveryNotes,
@@ -38,6 +45,8 @@ import {
   subscribeProductionItems,
   subscribeProductionSheets,
   subscribeProducts,
+  subscribeReturnItems,
+  subscribeReturns,
   toggleClientStatus,
   toggleProductStatus,
   transitionOrderStatus,
@@ -48,8 +57,14 @@ import {
 import {
   ClientFormInput,
   ClientRecord,
+  CONFERENCE_STATUS_LABELS,
+  ConferenceRectifyInput,
+  ConferenceSaveInput,
+  ConferenceStatus,
   ConsolidatedProductPreview,
   DELIVERY_STATUS_LABELS,
+  DeliveryConferenceItemRecord,
+  DeliveryConferenceRecord,
   DeliveryCorrectionInput,
   DeliveryCreateInput,
   DeliveryItemRecord,
@@ -75,6 +90,12 @@ import {
   ProductionSheetFormInput,
   ProductionSheetRecord,
   ProductionStatus,
+  RETURN_STATUS_LABELS,
+  ReturnCreateInput,
+  ReturnItemRecord,
+  ReturnRecord,
+  ReturnRectifyInput,
+  ReturnStatus,
   ToastMessage,
 } from './types/bakery';
 
@@ -98,6 +119,14 @@ function BakeryWorkspace() {
   >([]);
   const [deliveries, setDeliveries] = useState<DeliveryRecord[]>([]);
   const [deliveryItems, setDeliveryItems] = useState<DeliveryItemRecord[]>([]);
+  const [conferences, setConferences] = useState<DeliveryConferenceRecord[]>(
+    []
+  );
+  const [conferenceItems, setConferenceItems] = useState<
+    DeliveryConferenceItemRecord[]
+  >([]);
+  const [returns, setReturns] = useState<ReturnRecord[]>([]);
+  const [returnItems, setReturnItems] = useState<ReturnItemRecord[]>([]);
 
   const [dataLoading, setDataLoading] = useState(true);
   const [seeding, setSeeding] = useState(false);
@@ -134,6 +163,10 @@ function BakeryWorkspace() {
       setDeliveryNoteItems([]);
       setDeliveries([]);
       setDeliveryItems([]);
+      setConferences([]);
+      setConferenceItems([]);
+      setReturns([]);
+      setReturnItems([]);
       setDataLoading(false);
       return;
     }
@@ -151,6 +184,10 @@ function BakeryWorkspace() {
     let unsubDeliveryNoteItems: (() => void) | undefined;
     let unsubDeliveries: (() => void) | undefined;
     let unsubDeliveryItems: (() => void) | undefined;
+    let unsubConferences: (() => void) | undefined;
+    let unsubConferenceItems: (() => void) | undefined;
+    let unsubReturns: (() => void) | undefined;
+    let unsubReturnItems: (() => void) | undefined;
 
     const init = async () => {
       try {
@@ -173,6 +210,10 @@ function BakeryWorkspace() {
         let loadedNoteItems = false;
         let loadedDeliveries = false;
         let loadedDeliveryItems = false;
+        let loadedConferences = false;
+        let loadedConferenceItems = false;
+        let loadedReturns = false;
+        let loadedReturnItems = false;
 
         const checkDone = () => {
           if (
@@ -185,7 +226,11 @@ function BakeryWorkspace() {
             loadedNotes &&
             loadedNoteItems &&
             loadedDeliveries &&
-            loadedDeliveryItems
+            loadedDeliveryItems &&
+            loadedConferences &&
+            loadedConferenceItems &&
+            loadedReturns &&
+            loadedReturnItems
           ) {
             setDataLoading(false);
           }
@@ -244,6 +289,29 @@ function BakeryWorkspace() {
           loadedDeliveryItems = true;
           checkDone();
         });
+        unsubConferences = subscribeDeliveryConferences(user.uid, (rows) => {
+          setConferences(rows);
+          loadedConferences = true;
+          checkDone();
+        });
+        unsubConferenceItems = subscribeDeliveryConferenceItems(
+          user.uid,
+          (rows) => {
+            setConferenceItems(rows);
+            loadedConferenceItems = true;
+            checkDone();
+          }
+        );
+        unsubReturns = subscribeReturns(user.uid, (rows) => {
+          setReturns(rows);
+          loadedReturns = true;
+          checkDone();
+        });
+        unsubReturnItems = subscribeReturnItems(user.uid, (rows) => {
+          setReturnItems(rows);
+          loadedReturnItems = true;
+          checkDone();
+        });
       } catch (err) {
         if (!cancelled) {
           setAsyncError(err instanceof Error ? err : new Error(String(err)));
@@ -265,6 +333,10 @@ function BakeryWorkspace() {
       unsubDeliveryNoteItems?.();
       unsubDeliveries?.();
       unsubDeliveryItems?.();
+      unsubConferences?.();
+      unsubConferenceItems?.();
+      unsubReturns?.();
+      unsubReturnItems?.();
     };
   }, [authReady, user, pushToast]);
 
@@ -727,6 +799,121 @@ function BakeryWorkspace() {
     }
   };
 
+  const handleSaveOrConfirmConference = async (
+    delivery: DeliveryRecord,
+    existingConference: DeliveryConferenceRecord | null,
+    allConferenceItems: DeliveryConferenceItemRecord[],
+    input: ConferenceSaveInput,
+    mode: 'draft' | 'confirm'
+  ): Promise<{conferenceId: string; status: Exclude<ConferenceStatus, 'pendente'>}> => {
+    try {
+      const result = await saveOrConfirmConference(
+        user.uid,
+        delivery,
+        existingConference,
+        allConferenceItems,
+        input,
+        mode,
+        conferences,
+        user.displayName ?? user.email ?? 'Operador'
+      );
+      pushToast(
+        'success',
+        mode === 'confirm'
+          ? `Conferência ${input.code.trim().toUpperCase()} confirmada (${CONFERENCE_STATUS_LABELS[result.status]}).`
+          : `Rascunho de conferência ${input.code.trim().toUpperCase()} guardado.`
+      );
+      return result;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível guardar a conferência.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleRectifyConference = async (
+    conference: DeliveryConferenceRecord,
+    allConferenceItems: DeliveryConferenceItemRecord[],
+    delivery: DeliveryRecord,
+    input: ConferenceRectifyInput
+  ): Promise<Exclude<ConferenceStatus, 'pendente'>> => {
+    try {
+      const nextStatus = await rectifyDeliveryConference(
+        conference,
+        allConferenceItems,
+        delivery,
+        input,
+        conferences
+      );
+      pushToast(
+        'success',
+        `Retificação auditada registada em ${conference.code} (${CONFERENCE_STATUS_LABELS[nextStatus]}).`
+      );
+      return nextStatus;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível retificar a conferência.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleCreateReturn = async (
+    delivery: DeliveryRecord,
+    input: ReturnCreateInput
+  ): Promise<string> => {
+    try {
+      const returnId = await createReturnWithItems(
+        user.uid,
+        delivery,
+        input,
+        returns
+      );
+      pushToast(
+        'success',
+        `Devolução ${input.code.trim().toUpperCase()} registada com sucesso.`
+      );
+      return returnId;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível registar a devolução.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleRectifyReturn = async (
+    returnRecord: ReturnRecord,
+    input: ReturnRectifyInput
+  ): Promise<ReturnStatus> => {
+    try {
+      const nextStatus = await rectifyReturnWithItems(
+        returnRecord,
+        returnItems,
+        input
+      );
+      pushToast(
+        'success',
+        `Devolução ${returnRecord.code} retificada com registo auditado (${RETURN_STATUS_LABELS[nextStatus]}).`
+      );
+      return nextStatus;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível retificar a devolução.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
   return (
     <>
       <AppShell
@@ -748,6 +935,8 @@ function BakeryWorkspace() {
             deliveryNoteItems={deliveryNoteItems}
             deliveries={deliveries}
             deliveryItems={deliveryItems}
+            conferences={conferences}
+            returns={returns}
             loading={dataLoading}
             seeding={seeding}
             onResetDemoData={handleResetDemoData}
@@ -846,13 +1035,32 @@ function BakeryWorkspace() {
           />
         )}
 
+        {activeModule === 'conferencia' && (
+          <ConferencesView
+            clients={clients}
+            deliveries={deliveries}
+            deliveryItems={deliveryItems}
+            conferences={conferences}
+            conferenceItems={conferenceItems}
+            returns={returns}
+            returnItems={returnItems}
+            userDisplayName={user.displayName ?? user.email ?? 'Conferente'}
+            loading={dataLoading}
+            onSaveOrConfirmConference={handleSaveOrConfirmConference}
+            onRectifyConference={handleRectifyConference}
+            onCreateReturn={handleCreateReturn}
+            onRectifyReturn={handleRectifyReturn}
+          />
+        )}
+
         {activeModule !== 'dashboard' &&
           activeModule !== 'clientes' &&
           activeModule !== 'produtos' &&
           activeModule !== 'encomendas' &&
           activeModule !== 'producao' &&
           activeModule !== 'guias' &&
-          activeModule !== 'distribuicao' && (
+          activeModule !== 'distribuicao' &&
+          activeModule !== 'conferencia' && (
             <PlannedModuleView
               moduleId={activeModule}
               onBackToDashboard={() => setActiveModule('dashboard')}
