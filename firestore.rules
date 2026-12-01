@@ -751,6 +751,24 @@ service cloud.firestore {
         );
     }
 
+    function isImmutableDeliveryPreserved(next, prev) {
+      return next.ownerId == prev.ownerId
+        && next.code == prev.code
+        && next.deliveryNoteId == prev.deliveryNoteId
+        && next.orderId == prev.orderId
+        && next.clientId == prev.clientId
+        && next.createdAt == prev.createdAt
+        && next.isTestData == prev.isTestData;
+    }
+
+    function isValidDeliveryAuditTrailGrowth(next, prev) {
+      return next.auditTrail.size() <= 30
+        && (
+          next.auditTrail.size() > prev.auditTrail.size()
+          || prev.auditTrail.size() == 30
+        );
+    }
+
     function isValidDeliveryConference(data) {
       return data.keys().hasAll([
           'ownerId', 'code', 'deliveryId', 'deliveryCode', 'deliveryNoteId', 'deliveryNoteCode',
@@ -1697,19 +1715,9 @@ service cloud.firestore {
         && isValidDelivery(incoming())
         && existing().ownerId == request.auth.uid
         && existing().status != 'distribuicao_interrompida'
-        && incoming().ownerId == existing().ownerId
-        && incoming().code == existing().code
-        && incoming().deliveryNoteId == existing().deliveryNoteId
-        && incoming().orderId == existing().orderId
-        && incoming().clientId == existing().clientId
-        && incoming().createdAt == existing().createdAt
-        && incoming().isTestData == existing().isTestData
+        && isImmutableDeliveryPreserved(incoming(), existing())
         && incoming().updatedAt == request.time
-        && incoming().auditTrail.size() <= 30
-        && (
-          incoming().auditTrail.size() > existing().auditTrail.size()
-          || existing().auditTrail.size() == 30
-        )
+        && isValidDeliveryAuditTrailGrowth(incoming(), existing())
         && (
           // Action 1: Confirm departure from bakery
           (

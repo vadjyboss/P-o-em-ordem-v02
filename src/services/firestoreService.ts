@@ -3245,7 +3245,30 @@ export async function recordDeliveryOutcome(
 
   const path = `deliveries/${delivery.id}`;
 
-  const logSafeDiag = async (stepName: string) => {
+  const logSafeDiag = async (stepName: string, err: unknown) => {
+    const firebaseCode =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as {code?: unknown}).code)
+        : 'unknown';
+    const firebaseMsg =
+      err instanceof Error ? err.message : String(err ?? 'unknown');
+    const payloadSummary = {
+      status: deliveryUpdatePayload.status,
+      deliveredAtLen: deliveryUpdatePayload.deliveredAt.length,
+      receivedByLen: deliveryUpdatePayload.receivedBy.length,
+      distributorIdValid: isStrictValidId(deliveryUpdatePayload.distributorId),
+      distributorNameLen: deliveryUpdatePayload.distributorName.length,
+      notesLen: deliveryUpdatePayload.notes.length,
+      hasDivergence: deliveryUpdatePayload.hasDivergence,
+      divergenceSummaryLen: deliveryUpdatePayload.divergenceSummary.length,
+      overLimitAuthorized: deliveryUpdatePayload.overLimitAuthorized,
+      overLimitJustificationLen:
+        deliveryUpdatePayload.overLimitJustification.length,
+      totalDeliveredQty: deliveryUpdatePayload.totalDeliveredQty,
+      totalPendingQty: deliveryUpdatePayload.totalPendingQty,
+      auditTrailLen: deliveryUpdatePayload.auditTrail.length,
+      payloadKeys: Object.keys(deliveryUpdatePayload),
+    };
     try {
       const serverSnap = await getDocFromServer(doc(db, 'deliveries', delivery.id));
       const serverData = serverSnap.exists()
@@ -3268,8 +3291,62 @@ export async function recordDeliveryOutcome(
         delivery,
         deliveryUpdatePayload
       );
+      const serverFacts = serverData
+        ? {
+            serverDocExists: serverSnap.exists(),
+            serverStatus: String(serverData.status ?? ''),
+            serverOwnerMatchesAuth: Boolean(
+              auth.currentUser?.uid &&
+                serverData.ownerId === auth.currentUser.uid
+            ),
+            serverTotalDispatchedQty: serverData.totalDispatchedQty ?? null,
+            serverTotalDispatchedQtyType: classifySafeFieldType(
+              serverData.totalDispatchedQty
+            ),
+            serverTotalDeliveredQty: serverData.totalDeliveredQty ?? null,
+            serverTotalPendingQty: serverData.totalPendingQty ?? null,
+            serverCorrectionCount: serverData.correctionCount ?? null,
+            serverAuditTrailLen: Array.isArray(serverData.auditTrail)
+              ? serverData.auditTrail.length
+              : -1,
+            serverAuditTrailFirstType:
+              Array.isArray(serverData.auditTrail) &&
+              serverData.auditTrail.length > 0
+                ? classifySafeFieldType(serverData.auditTrail[0])
+                : 'none',
+            serverCreatedAtType: classifySafeFieldType(serverData.createdAt),
+            serverUpdatedAtType: classifySafeFieldType(serverData.updatedAt),
+            serverIsTestData: serverData.isTestData ?? null,
+            immutableKeysInPayload: [
+              'ownerId',
+              'code',
+              'deliveryNoteId',
+              'orderId',
+              'clientId',
+              'createdAt',
+              'isTestData',
+            ].filter((k) => k in deliveryUpdatePayload),
+          }
+        : {serverDocExists: false};
       console.error('[Stage5-SafeDiag]', safeDiag);
       console.error('[Stage5.3-FullDiag]', fullDiag);
+      console.error(
+        '[Stage5.3-FullDiag-Summary]',
+        JSON.stringify({
+          step: stepName,
+          deliveryId: delivery.id,
+          firebaseCode,
+          firebaseMsg,
+          emailVerified: fullDiag.emailVerified,
+          schemaCheck: fullDiag.schemaCheck,
+          failedFields: fullDiag.failedFields,
+          failedConclusionChecks: fullDiag.failedConclusionChecks,
+          rawVsNormalizedDivergences: fullDiag.rawVsNormalizedDivergences,
+          probableCause: fullDiag.probableCause,
+          serverFacts,
+          payloadSummary,
+        })
+      );
     } catch {
       const cachedRaw = rawDeliverySnapshots.get(delivery.id) ?? null;
       const fallbackDiag = cachedRaw
@@ -3289,6 +3366,20 @@ export async function recordDeliveryOutcome(
         failedRuleGroups: ['diagnostic_server_read_failed'],
         fallbackDiag,
       });
+      console.error(
+        '[Stage5.3-FullDiag-Summary]',
+        JSON.stringify({
+          step: stepName,
+          deliveryId: delivery.id,
+          firebaseCode,
+          firebaseMsg,
+          serverReadFailed: true,
+          failedFields: fallbackDiag?.failedFields ?? null,
+          failedConclusionChecks: fallbackDiag?.failedConclusionChecks ?? null,
+          probableCause: fallbackDiag?.probableCause ?? null,
+          payloadSummary,
+        })
+      );
     }
   };
 
@@ -3311,13 +3402,15 @@ export async function recordDeliveryOutcome(
         await batch.commit();
       }
     } catch (error) {
-      console.error('[Stage5-SafeDiag]', {
-        deliveryId: delivery.id,
-        operation: 'recordDeliveryOutcome',
-        step: 'delivery_items_update',
-        itemsToUpdateCount: itemsToUpdate.length,
-        failedRuleGroups: ['delivery_items_update_failed'],
-      });
+      console.error(
+        '[Stage5.3-FullDiag-Summary]',
+        JSON.stringify({
+          step: 'delivery_items_update',
+          deliveryId: delivery.id,
+          itemsToUpdateCount: itemsToUpdate.length,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        })
+      );
       handleFirestoreError(error, OperationType.UPDATE, 'delivery_items');
     }
   }
@@ -3325,7 +3418,7 @@ export async function recordDeliveryOutcome(
   try {
     await updateDoc(doc(db, 'deliveries', delivery.id), deliveryUpdatePayload);
   } catch (error) {
-    await logSafeDiag('deliveries_update');
+    await logSafeDiag('deliveries_update', error);
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
@@ -3352,6 +3445,17 @@ export async function recordDeliveryOutcome(
         });
       }
     } catch (error) {
+      console.error(
+        '[Stage5.3-FullDiag-Summary]',
+        JSON.stringify({
+          step: 'orders_update',
+          deliveryId: delivery.id,
+          orderId: linkedOrder.id,
+          existingOrderStatus: linkedOrder.status,
+          targetOrderStatus: orderPlan.targetStatus,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        })
+      );
       handleFirestoreError(error, OperationType.UPDATE, orderPath);
     }
   }
