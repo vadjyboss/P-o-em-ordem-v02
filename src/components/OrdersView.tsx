@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {getTodayIsoDate} from '../data/capeVerdeSeed';
 import {
+  BakerySettingsRecord,
   ClientRecord,
   isOrderEditable,
   isOrderTerminal,
@@ -32,6 +33,10 @@ import {
   ProductRecord,
 } from '../types/bakery';
 import {
+  createDefaultBakerySettingsInput,
+  evaluateOrderCutoffStatus,
+} from '../utils/settings';
+import {
   BLUEPRINT_CONSTRAINTS,
   formatCurrencyCVE,
   validateOrderInput,
@@ -43,6 +48,7 @@ interface OrdersViewProps {
   orderItems: OrderItemRecord[];
   clients: ClientRecord[];
   products: ProductRecord[];
+  bakerySettings?: BakerySettingsRecord | null;
   loading: boolean;
   onCreateOrder: (
     input: OrderFormInput,
@@ -105,6 +111,7 @@ export function OrdersView({
   orderItems,
   clients,
   products,
+  bakerySettings,
   loading,
   onCreateOrder,
   onUpdateDraftOrder,
@@ -298,7 +305,7 @@ export function OrdersView({
       code: suggestNextOrderCode(),
       clientId: '',
       orderDate: getTodayIsoDate(),
-      shift: 'manha',
+      shift: bakerySettings?.defaultShift ?? 'manha',
       notes: '',
       items: [],
     });
@@ -417,6 +424,17 @@ export function OrdersView({
       return;
     }
 
+    if (
+      targetStatus === 'confirmada' &&
+      cutoffEvaluation.isPastCutoff &&
+      cutoffEvaluation.mode === 'bloqueio'
+    ) {
+      setFormErrors({
+        orderDate: cutoffEvaluation.message,
+      });
+      return;
+    }
+
     const client = clients.find((c) => c.id === formState.clientId);
     if (!client) return;
 
@@ -465,6 +483,13 @@ export function OrdersView({
       setTransitioning(false);
     }
   };
+
+  const cutoffSchedule = bakerySettings ?? createDefaultBakerySettingsInput();
+  const cutoffEvaluation = evaluateOrderCutoffStatus(
+    formState.orderDate,
+    formState.shift,
+    cutoffSchedule
+  );
 
   const formSelectedClient = clients.find((c) => c.id === formState.clientId);
   const formTotalAmount =
@@ -1337,6 +1362,25 @@ export function OrdersView({
                       className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-[#DCD4C8] text-sm focus:outline-none focus:border-[#9A4D16]"
                     />
                   </div>
+
+                  {cutoffEvaluation.isPastCutoff && (
+                    <div
+                      className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                        cutoffEvaluation.mode === 'bloqueio'
+                          ? 'bg-[#B91C1C]/8 border-[#B91C1C]/30 text-[#B91C1C]'
+                          : 'bg-[#B45309]/10 border-[#B45309]/30 text-[#231A14]'
+                      }`}
+                    >
+                      <AlertTriangle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          cutoffEvaluation.mode === 'bloqueio'
+                            ? 'text-[#B91C1C]'
+                            : 'text-[#B45309]'
+                        }`}
+                      />
+                      <span>{cutoffEvaluation.message}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 

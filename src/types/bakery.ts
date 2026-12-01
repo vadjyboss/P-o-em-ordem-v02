@@ -1014,6 +1014,324 @@ export interface DashboardConferenceMetrics {
   totalReturnedProductsQty: number;
 }
 
+export type ReportTab =
+  | 'resumo'
+  | 'rotas'
+  | 'clientes'
+  | 'primavera'
+  | 'desvios';
 
+export type ReportDatePreset = 'todos' | 'hoje' | '7d' | '30d' | 'personalizado';
 
+export interface ReportFilter {
+  dateFrom: string;
+  dateTo: string;
+  shift: 'todos' | OrderShift;
+  route: string;
+  clientId: string;
+  category: 'todas' | ProductCategory;
+  search: string;
+  includeTestData: boolean;
+}
 
+export interface ReportChainSummary {
+  ordersCount: number;
+  cancelledOrdersCount: number;
+  activeClientsServedCount: number;
+  activeProductsCount: number;
+  deliveriesCount: number;
+  concludedDeliveriesCount: number;
+  onTimeCleanDeliveriesCount: number;
+  divergentDeliveriesCount: number;
+  interruptedDeliveriesCount: number;
+  confirmedConferencesCount: number;
+  returnsCount: number;
+  totalOrderedQty: number;
+  totalProducedQty: number;
+  totalDispatchedQty: number;
+  totalDeliveredQty: number;
+  totalReturnedQty: number;
+  totalPendingQty: number;
+  fulfillmentRatePct: number;
+  cleanDeliveryRatePct: number;
+  productionVarianceQty: number;
+  deliveryVarianceQty: number;
+  orderedValueCVE: number;
+  deliveredValueCVE: number;
+  returnedValueCVE: number;
+  netBillableValueCVE: number;
+}
+
+export interface DailyReportTrendRow {
+  date: string;
+  ordersCount: number;
+  orderedQty: number;
+  producedQty: number;
+  dispatchedQty: number;
+  deliveredQty: number;
+  returnedQty: number;
+  fulfillmentRatePct: number;
+  orderedValueCVE: number;
+  deliveredValueCVE: number;
+  returnedValueCVE: number;
+  netBillableValueCVE: number;
+}
+
+export interface RoutePerformanceRow {
+  route: string;
+  ordersCount: number;
+  clientsCount: number;
+  deliveriesCount: number;
+  cleanDeliveriesCount: number;
+  divergentDeliveriesCount: number;
+  interruptedDeliveriesCount: number;
+  orderedQty: number;
+  dispatchedQty: number;
+  deliveredQty: number;
+  returnedQty: number;
+  pendingQty: number;
+  fulfillmentRatePct: number;
+  orderedValueCVE: number;
+  deliveredValueCVE: number;
+  returnedValueCVE: number;
+  netBillableValueCVE: number;
+}
+
+export interface ClientPerformanceRow {
+  clientId: string;
+  clientCode: string;
+  clientName: string;
+  route: string;
+  zone: string;
+  ordersCount: number;
+  divergentOrdersCount: number;
+  returnsCount: number;
+  orderedQty: number;
+  deliveredQty: number;
+  returnedQty: number;
+  pendingQty: number;
+  fulfillmentRatePct: number;
+  orderedValueCVE: number;
+  deliveredValueCVE: number;
+  returnedValueCVE: number;
+  netBillableValueCVE: number;
+}
+
+export interface ProductPrimaveraReportRow {
+  productId: string;
+  internalCode: string;
+  primaveraRef: string;
+  productName: string;
+  category: ProductCategory;
+  unit: ProductUnit;
+  unitPriceCVE: number;
+  ordersCount: number;
+  orderedQty: number;
+  producedQty: number;
+  dispatchedQty: number;
+  deliveredQty: number;
+  returnedQty: number;
+  pendingQty: number;
+  productionDiffQty: number;
+  deliveryDiffQty: number;
+  orderedValueCVE: number;
+  deliveredValueCVE: number;
+  returnedValueCVE: number;
+  netBillableValueCVE: number;
+}
+
+export interface ReturnReasonBreakdownRow {
+  reason: ReturnReason;
+  label: string;
+  occurrences: number;
+  totalReturnedQty: number;
+  estimatedValueCVE: number;
+  sharePct: number;
+}
+
+export interface DivergenceAuditRow {
+  id: string;
+  source: 'producao' | 'expedicao' | 'entrega' | 'conferencia' | 'devolucao';
+  sourceLabel: string;
+  code: string;
+  date: string;
+  clientName: string;
+  route: string;
+  statusLabel: string;
+  summary: string;
+  impactQty: number;
+  impactValueCVE: number;
+}
+
+export interface OperationalReportDataset {
+  summary: ReportChainSummary;
+  dailyTrend: DailyReportTrendRow[];
+  routeRows: RoutePerformanceRow[];
+  clientRows: ClientPerformanceRow[];
+  primaveraRows: ProductPrimaveraReportRow[];
+  returnReasonRows: ReturnReasonBreakdownRow[];
+  divergenceRows: DivergenceAuditRow[];
+  availableRoutes: string[];
+}
+
+export type SettingsTab = 'geral' | 'rotas' | 'perfis' | 'primavera';
+
+export const ORDER_CUTOFF_MODES = ['aviso', 'bloqueio', 'livre'] as const;
+
+export type OrderCutoffMode = (typeof ORDER_CUTOFF_MODES)[number];
+
+export const ORDER_CUTOFF_MODE_LABELS: Record<OrderCutoffMode, string> = {
+  aviso: 'Avisar após hora de corte',
+  bloqueio: 'Bloquear novas encomendas após corte',
+  livre: 'Sem restrição de horário',
+};
+
+export const CSV_DELIMITERS = [';', ','] as const;
+
+export type CsvDelimiter = (typeof CSV_DELIMITERS)[number];
+
+export const OPERATOR_ROLES = [
+  'administracao',
+  'producao',
+  'expedicao',
+  'distribuicao',
+  'conferencia',
+] as const;
+
+export type OperatorRole = (typeof OPERATOR_ROLES)[number];
+
+export const OPERATOR_ROLE_LABELS: Record<OperatorRole, string> = {
+  administracao: 'Administração',
+  producao: 'Produção',
+  expedicao: 'Expedição',
+  distribuicao: 'Distribuição',
+  conferencia: 'Conferência e Devoluções',
+};
+
+export const ALL_MODULE_IDS: ModuleId[] = [
+  'dashboard',
+  'clientes',
+  'produtos',
+  'encomendas',
+  'producao',
+  'guias',
+  'distribuicao',
+  'conferencia',
+  'relatorios',
+  'configuracoes',
+];
+
+export const MODULE_LABELS: Record<ModuleId, string> = {
+  dashboard: 'Dashboard',
+  clientes: 'Clientes',
+  produtos: 'Produtos',
+  encomendas: 'Encomendas',
+  producao: 'Produção e contagem',
+  guias: 'Guias de remessa',
+  distribuicao: 'Distribuição',
+  conferencia: 'Conferência e devoluções',
+  relatorios: 'Relatórios',
+  configuracoes: 'Configurações',
+};
+
+export interface BakerySettingsRecord {
+  id: string;
+  ownerId: string;
+  bakeryName: string;
+  tradeNif: string;
+  address: string;
+  phone: string;
+  email: string;
+  currencyCode: 'CVE';
+  defaultOperatorName: string;
+  defaultShift: OrderShift;
+  morningOrderCutoff: string;
+  afternoonOrderCutoff: string;
+  cutoffMode: OrderCutoffMode;
+  cutoffNotes: string;
+  primaveraCompanyCode: string;
+  primaveraOrderSeries: string;
+  primaveraDeliverySeries: string;
+  primaveraReturnSeries: string;
+  primaveraDefaultVatRate: number;
+  primaveraCsvDelimiter: CsvDelimiter;
+  primaveraIncludeTestDataDefault: boolean;
+  auditTrail: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BakerySettingsInput {
+  bakeryName: string;
+  tradeNif: string;
+  address: string;
+  phone: string;
+  email: string;
+  defaultOperatorName: string;
+  defaultShift: OrderShift;
+  morningOrderCutoff: string;
+  afternoonOrderCutoff: string;
+  cutoffMode: OrderCutoffMode;
+  cutoffNotes: string;
+  primaveraCompanyCode: string;
+  primaveraOrderSeries: string;
+  primaveraDeliverySeries: string;
+  primaveraReturnSeries: string;
+  primaveraDefaultVatRate: number;
+  primaveraCsvDelimiter: CsvDelimiter;
+  primaveraIncludeTestDataDefault: boolean;
+}
+
+export interface RouteConfigRecord {
+  id: string;
+  ownerId: string;
+  code: string;
+  name: string;
+  zone: string;
+  defaultShift: OrderShift;
+  cutoffTime: string;
+  vehicleOrTeam: string;
+  notes: string;
+  status: EntityStatus;
+  isTestData: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface RouteConfigInput {
+  code: string;
+  name: string;
+  zone: string;
+  defaultShift: OrderShift;
+  cutoffTime: string;
+  vehicleOrTeam: string;
+  notes: string;
+  status: EntityStatus;
+}
+
+export interface OperatorProfileRecord {
+  id: string;
+  ownerId: string;
+  code: string;
+  name: string;
+  email: string;
+  role: OperatorRole;
+  allowedModules: ModuleId[];
+  defaultRoute: string;
+  notes: string;
+  status: EntityStatus;
+  isTestData: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface OperatorProfileInput {
+  code: string;
+  name: string;
+  email: string;
+  role: OperatorRole;
+  allowedModules: ModuleId[];
+  defaultRoute: string;
+  notes: string;
+  status: EntityStatus;
+}

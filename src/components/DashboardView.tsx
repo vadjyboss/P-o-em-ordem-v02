@@ -743,9 +743,19 @@ export function DashboardView({
               Consolidado por produto a partir dos itens de encomenda registados
             </p>
           </div>
-          <span className="font-mono tabular-nums text-xs text-[#6A5B50]">
-            {productionRows.length} artigos em movimento
-          </span>
+          <div className="flex items-center gap-4">
+            <span className="font-mono tabular-nums text-xs text-[#6A5B50]">
+              {productionRows.length} artigos em movimento
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('relatorios')}
+              className="text-xs font-medium text-[#9A4D16] hover:text-[#7C3D11] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              Abrir Relatórios
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {productionRows.length === 0 ? (

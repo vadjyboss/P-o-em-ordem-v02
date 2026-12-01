@@ -1,8 +1,11 @@
 import {
+  ALL_MODULE_IDS,
+  BakerySettingsInput,
   ClientFormInput,
   ClientRecord,
   ConferenceRectifyInput,
   ConferenceSaveInput,
+  CSV_DELIMITERS,
   DELIVERY_DIVERGENCE_REASONS,
   DeliveryCorrectionInput,
   DeliveryCreateInput,
@@ -11,6 +14,10 @@ import {
   DeliveryOutcomeInput,
   DeliveryStatus,
   isDeliveryConcluded,
+  ModuleId,
+  OPERATOR_ROLES,
+  OperatorProfileInput,
+  ORDER_CUTOFF_MODES,
   OrderFormInput,
   PRODUCT_CATEGORIES,
   PRODUCT_UNITS,
@@ -22,6 +29,7 @@ import {
   ReturnCreateInput,
   ReturnReason,
   ReturnRectifyInput,
+  RouteConfigInput,
 } from '../types/bakery';
 
 /**
@@ -133,6 +141,52 @@ export const BLUEPRINT_CONSTRAINTS = {
     notesMax: 500,
     itemNotesMax: 250,
     maxQty: 100000,
+  },
+  settings: {
+    bakeryNameMin: 2,
+    bakeryNameMax: 120,
+    nifPattern: /^[0-9]{9}$/,
+    nifMax: 20,
+    addressMin: 2,
+    addressMax: 200,
+    phoneMin: 3,
+    phoneMax: 60,
+    emailMax: 120,
+    emailPattern: /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/,
+    operatorMin: 2,
+    operatorMax: 120,
+    timePattern: /^([01][0-9]|2[0-3]):[0-5][0-9]$/,
+    cutoffNotesMax: 300,
+    primaveraCompanyMin: 2,
+    primaveraCompanyMax: 24,
+    primaveraSeriesMin: 1,
+    primaveraSeriesMax: 12,
+    primaveraCodePattern: /^[A-Z0-9\-_]+$/,
+    maxVatRate: 30,
+  },
+  routeConfig: {
+    codeMin: 2,
+    codeMax: 32,
+    codePattern: /^[A-Z0-9\-_]+$/,
+    nameMin: 2,
+    nameMax: 60,
+    zoneMin: 2,
+    zoneMax: 60,
+    timePattern: /^([01][0-9]|2[0-3]):[0-5][0-9]$/,
+    vehicleMax: 80,
+    notesMax: 300,
+  },
+  operatorProfile: {
+    codeMin: 2,
+    codeMax: 32,
+    codePattern: /^[A-Z0-9\-_]+$/,
+    nameMin: 2,
+    nameMax: 120,
+    emailMax: 120,
+    emailPattern: /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/,
+    defaultRouteMax: 60,
+    notesMax: 300,
+    maxModules: 10,
   },
 } as const;
 
@@ -1227,7 +1281,271 @@ export function validateReturnRectifyInput(raw: ReturnRectifyInput): {
   return errors;
 }
 
+export function sanitizeBakerySettingsInput(
+  input: BakerySettingsInput
+): BakerySettingsInput {
+  const s = BLUEPRINT_CONSTRAINTS.settings;
+  const vat = Number(input.primaveraDefaultVatRate);
+  return {
+    bakeryName: input.bakeryName.trim().slice(0, s.bakeryNameMax),
+    tradeNif: input.tradeNif.trim().slice(0, s.nifMax),
+    address: input.address.trim().slice(0, s.addressMax),
+    phone: input.phone.trim().slice(0, s.phoneMax),
+    email: input.email.trim().toLowerCase().slice(0, s.emailMax),
+    defaultOperatorName: input.defaultOperatorName
+      .trim()
+      .slice(0, s.operatorMax),
+    defaultShift: input.defaultShift === 'tarde' ? 'tarde' : 'manha',
+    morningOrderCutoff: input.morningOrderCutoff.trim().slice(0, 5),
+    afternoonOrderCutoff: input.afternoonOrderCutoff.trim().slice(0, 5),
+    cutoffMode: ORDER_CUTOFF_MODES.includes(input.cutoffMode)
+      ? input.cutoffMode
+      : 'aviso',
+    cutoffNotes: input.cutoffNotes.trim().slice(0, s.cutoffNotesMax),
+    primaveraCompanyCode: input.primaveraCompanyCode
+      .trim()
+      .toUpperCase()
+      .slice(0, s.primaveraCompanyMax),
+    primaveraOrderSeries: input.primaveraOrderSeries
+      .trim()
+      .toUpperCase()
+      .slice(0, s.primaveraSeriesMax),
+    primaveraDeliverySeries: input.primaveraDeliverySeries
+      .trim()
+      .toUpperCase()
+      .slice(0, s.primaveraSeriesMax),
+    primaveraReturnSeries: input.primaveraReturnSeries
+      .trim()
+      .toUpperCase()
+      .slice(0, s.primaveraSeriesMax),
+    primaveraDefaultVatRate: Number.isFinite(vat)
+      ? Math.max(0, Math.min(s.maxVatRate, Math.round(vat * 100) / 100))
+      : 15,
+    primaveraCsvDelimiter: CSV_DELIMITERS.includes(input.primaveraCsvDelimiter)
+      ? input.primaveraCsvDelimiter
+      : ';',
+    primaveraIncludeTestDataDefault: Boolean(
+      input.primaveraIncludeTestDataDefault
+    ),
+  };
+}
 
+export function validateBakerySettingsInput(
+  raw: BakerySettingsInput
+): ValidationErrors<BakerySettingsInput> {
+  const s = BLUEPRINT_CONSTRAINTS.settings;
+  const data = sanitizeBakerySettingsInput(raw);
+  const errors: ValidationErrors<BakerySettingsInput> = {};
 
+  if (data.bakeryName.length < s.bakeryNameMin) {
+    errors.bakeryName = `O nome comercial da padaria deve ter pelo menos ${s.bakeryNameMin} caracteres.`;
+  }
 
+  if (data.tradeNif.length > 0 && !s.nifPattern.test(data.tradeNif)) {
+    errors.tradeNif =
+      'O NIF comercial deve conter exatamente 9 dígitos numéricos (ou ficar vazio).';
+  }
 
+  if (data.address.length < s.addressMin) {
+    errors.address = `Indique a morada da padaria (mínimo ${s.addressMin} caracteres).`;
+  }
+
+  if (data.phone.length < s.phoneMin) {
+    errors.phone = `Indique um contacto telefónico válido (mínimo ${s.phoneMin} caracteres).`;
+  }
+
+  if (data.email.length > 0 && !s.emailPattern.test(data.email)) {
+    errors.email = 'Indique um endereço de email válido (ou deixe vazio).';
+  }
+
+  if (data.defaultOperatorName.length < s.operatorMin) {
+    errors.defaultOperatorName = `Indique o nome do responsável/operador padrão (mínimo ${s.operatorMin} caracteres).`;
+  }
+
+  if (!s.timePattern.test(data.morningOrderCutoff)) {
+    errors.morningOrderCutoff =
+      'Indique a hora de corte do turno da manhã no formato HH:MM (ex: 18:00).';
+  }
+
+  if (!s.timePattern.test(data.afternoonOrderCutoff)) {
+    errors.afternoonOrderCutoff =
+      'Indique a hora de corte do turno da tarde no formato HH:MM (ex: 11:00).';
+  }
+
+  if (
+    data.primaveraCompanyCode.length < s.primaveraCompanyMin ||
+    !s.primaveraCodePattern.test(data.primaveraCompanyCode)
+  ) {
+    errors.primaveraCompanyCode =
+      'O código da empresa Primavera deve ter 2 a 24 caracteres (letras maiúsculas, números, - ou _).';
+  }
+
+  if (
+    data.primaveraOrderSeries.length < s.primaveraSeriesMin ||
+    !s.primaveraCodePattern.test(data.primaveraOrderSeries)
+  ) {
+    errors.primaveraOrderSeries =
+      'Série de encomendas inválida (use letras maiúsculas e números, ex: ENC).';
+  }
+
+  if (
+    data.primaveraDeliverySeries.length < s.primaveraSeriesMin ||
+    !s.primaveraCodePattern.test(data.primaveraDeliverySeries)
+  ) {
+    errors.primaveraDeliverySeries =
+      'Série de guias inválida (use letras maiúsculas e números, ex: GR).';
+  }
+
+  if (
+    data.primaveraReturnSeries.length < s.primaveraSeriesMin ||
+    !s.primaveraCodePattern.test(data.primaveraReturnSeries)
+  ) {
+    errors.primaveraReturnSeries =
+      'Série de devoluções inválida (use letras maiúsculas e números, ex: DEV).';
+  }
+
+  const rawVat = Number(raw.primaveraDefaultVatRate);
+  if (!Number.isFinite(rawVat) || rawVat < 0 || rawVat > s.maxVatRate) {
+    errors.primaveraDefaultVatRate = `A taxa de IVA padrão deve estar entre 0% e ${s.maxVatRate}%.`;
+  }
+
+  return errors;
+}
+
+export function sanitizeRouteConfigInput(
+  input: RouteConfigInput
+): RouteConfigInput {
+  const r = BLUEPRINT_CONSTRAINTS.routeConfig;
+  return {
+    code: input.code.trim().toUpperCase().slice(0, r.codeMax),
+    name: input.name.trim().slice(0, r.nameMax),
+    zone: input.zone.trim().slice(0, r.zoneMax),
+    defaultShift: input.defaultShift === 'tarde' ? 'tarde' : 'manha',
+    cutoffTime: input.cutoffTime.trim().slice(0, 5),
+    vehicleOrTeam: input.vehicleOrTeam.trim().slice(0, r.vehicleMax),
+    notes: input.notes.trim().slice(0, r.notesMax),
+    status: input.status === 'inativo' ? 'inativo' : 'ativo',
+  };
+}
+
+export function validateRouteConfigInput(
+  raw: RouteConfigInput,
+  existingRoutes: {id: string; code: string; name: string}[],
+  editingId?: string
+): ValidationErrors<RouteConfigInput> {
+  const r = BLUEPRINT_CONSTRAINTS.routeConfig;
+  const data = sanitizeRouteConfigInput(raw);
+  const errors: ValidationErrors<RouteConfigInput> = {};
+
+  if (data.code.length < r.codeMin || data.code.length > r.codeMax) {
+    errors.code = `O código da rota deve ter entre ${r.codeMin} e ${r.codeMax} caracteres.`;
+  } else if (!r.codePattern.test(data.code)) {
+    errors.code =
+      'Use apenas letras maiúsculas, números, hífen (-) ou underscore (_).';
+  } else if (
+    existingRoutes.some(
+      (item) => item.code.toUpperCase() === data.code && item.id !== editingId
+    )
+  ) {
+    errors.code = `Já existe uma rota configurada com o código ${data.code}.`;
+  }
+
+  if (data.name.length < r.nameMin) {
+    errors.name = `O nome da rota deve ter pelo menos ${r.nameMin} caracteres.`;
+  } else if (
+    existingRoutes.some(
+      (item) =>
+        item.name.trim().toLowerCase() === data.name.toLowerCase() &&
+        item.id !== editingId
+    )
+  ) {
+    errors.name = `Já existe uma rota com o nome "${data.name}".`;
+  }
+
+  if (data.zone.length < r.zoneMin) {
+    errors.zone = `Indique a zona abrangida pela rota (mínimo ${r.zoneMin} caracteres).`;
+  }
+
+  if (data.cutoffTime.length > 0 && !r.timePattern.test(data.cutoffTime)) {
+    errors.cutoffTime =
+      'Indique a hora de corte no formato HH:MM (ex: 06:30) ou deixe vazio.';
+  }
+
+  return errors;
+}
+
+export function sanitizeOperatorProfileInput(
+  input: OperatorProfileInput
+): OperatorProfileInput {
+  const op = BLUEPRINT_CONSTRAINTS.operatorProfile;
+  const uniqueModules: ModuleId[] = [];
+  for (const mod of input.allowedModules) {
+    if (ALL_MODULE_IDS.includes(mod) && !uniqueModules.includes(mod)) {
+      uniqueModules.push(mod);
+    }
+    if (uniqueModules.length >= op.maxModules) break;
+  }
+
+  return {
+    code: input.code.trim().toUpperCase().slice(0, op.codeMax),
+    name: input.name.trim().slice(0, op.nameMax),
+    email: input.email.trim().toLowerCase().slice(0, op.emailMax),
+    role: OPERATOR_ROLES.includes(input.role) ? input.role : 'distribuicao',
+    allowedModules: uniqueModules,
+    defaultRoute: input.defaultRoute.trim().slice(0, op.defaultRouteMax),
+    notes: input.notes.trim().slice(0, op.notesMax),
+    status: input.status === 'inativo' ? 'inativo' : 'ativo',
+  };
+}
+
+export function validateOperatorProfileInput(
+  raw: OperatorProfileInput,
+  existingProfiles: {id: string; code: string; email: string}[],
+  editingId?: string
+): ValidationErrors<OperatorProfileInput> {
+  const op = BLUEPRINT_CONSTRAINTS.operatorProfile;
+  const data = sanitizeOperatorProfileInput(raw);
+  const errors: ValidationErrors<OperatorProfileInput> = {};
+
+  if (data.code.length < op.codeMin || data.code.length > op.codeMax) {
+    errors.code = `O código do perfil deve ter entre ${op.codeMin} e ${op.codeMax} caracteres.`;
+  } else if (!op.codePattern.test(data.code)) {
+    errors.code =
+      'Use apenas letras maiúsculas, números, hífen (-) ou underscore (_).';
+  } else if (
+    existingProfiles.some(
+      (item) => item.code.toUpperCase() === data.code && item.id !== editingId
+    )
+  ) {
+    errors.code = `Já existe um perfil com o código ${data.code}.`;
+  }
+
+  if (data.name.length < op.nameMin) {
+    errors.name = `O nome do operador deve ter pelo menos ${op.nameMin} caracteres.`;
+  }
+
+  if (data.email.length > 0) {
+    if (!op.emailPattern.test(data.email)) {
+      errors.email = 'Indique um email operacional válido (ou deixe vazio).';
+    } else if (
+      existingProfiles.some(
+        (item) =>
+          item.email.trim().toLowerCase() === data.email &&
+          item.id !== editingId
+      )
+    ) {
+      errors.email = `Já existe um perfil registado com o email ${data.email}.`;
+    }
+  }
+
+  if (!OPERATOR_ROLES.includes(raw.role)) {
+    errors.role = 'Selecione um papel operacional válido.';
+  }
+
+  if (data.allowedModules.length === 0) {
+    errors.allowedModules =
+      'Selecione pelo menos um módulo acessível para este perfil.';
+  }
+
+  return errors;
+}

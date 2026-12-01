@@ -8,9 +8,10 @@ import {DistributionsView} from './components/DistributionsView';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {LoginScreen} from './components/LoginScreen';
 import {OrdersView} from './components/OrdersView';
-import {PlannedModuleView} from './components/PlannedModuleView';
 import {ProductionView} from './components/ProductionView';
 import {ProductsView} from './components/ProductsView';
+import {ReportsView} from './components/ReportsView';
+import {SettingsView} from './components/SettingsView';
 import {ToastContainer} from './components/ToastContainer';
 import {AuthProvider, useAuth} from './context/AuthContext';
 import {
@@ -20,19 +21,24 @@ import {
   createClient,
   createDeliveryNoteWithItems,
   createDeliveryWithItems,
+  createOperatorProfile,
   createOrderWithItems,
   createProduct,
   createProductionSheetWithItems,
   createReturnWithItems,
+  createRouteConfig,
   deleteOpenProductionSheet,
   ensureDemoDataSeeded,
+  importMissingRoutesFromClients,
   interruptDelivery,
   recordDeliveryOutcome,
   rectifyDeliveryConference,
   rectifyReturnWithItems,
   resetCapeVerdeTestData,
+  saveBakerySettings,
   saveOrConfirmConference,
   saveProductionCountsBatch,
+  subscribeBakerySettings,
   subscribeClients,
   subscribeDeliveries,
   subscribeDeliveryConferenceItems,
@@ -40,6 +46,7 @@ import {
   subscribeDeliveryItems,
   subscribeDeliveryNoteItems,
   subscribeDeliveryNotes,
+  subscribeOperatorProfiles,
   subscribeOrderItems,
   subscribeOrders,
   subscribeProductionItems,
@@ -47,14 +54,21 @@ import {
   subscribeProducts,
   subscribeReturnItems,
   subscribeReturns,
+  subscribeRouteConfigs,
   toggleClientStatus,
+  toggleOperatorProfileStatus,
   toggleProductStatus,
+  toggleRouteConfigStatus,
   transitionOrderStatus,
   updateClient,
   updateDraftOrderWithItems,
+  updateOperatorProfile,
   updateProduct,
+  updateRouteConfig,
 } from './services/firestoreService';
 import {
+  BakerySettingsInput,
+  BakerySettingsRecord,
   ClientFormInput,
   ClientRecord,
   CONFERENCE_STATUS_LABELS,
@@ -76,6 +90,8 @@ import {
   DeliveryRecord,
   DeliveryStatus,
   ModuleId,
+  OperatorProfileInput,
+  OperatorProfileRecord,
   ORDER_STATUS_LABELS,
   OrderDispatchSummary,
   OrderFormInput,
@@ -96,6 +112,8 @@ import {
   ReturnRecord,
   ReturnRectifyInput,
   ReturnStatus,
+  RouteConfigInput,
+  RouteConfigRecord,
   ToastMessage,
 } from './types/bakery';
 
@@ -127,6 +145,12 @@ function BakeryWorkspace() {
   >([]);
   const [returns, setReturns] = useState<ReturnRecord[]>([]);
   const [returnItems, setReturnItems] = useState<ReturnItemRecord[]>([]);
+  const [bakerySettings, setBakerySettings] =
+    useState<BakerySettingsRecord | null>(null);
+  const [routeConfigs, setRouteConfigs] = useState<RouteConfigRecord[]>([]);
+  const [operatorProfiles, setOperatorProfiles] = useState<
+    OperatorProfileRecord[]
+  >([]);
 
   const [dataLoading, setDataLoading] = useState(true);
   const [seeding, setSeeding] = useState(false);
@@ -167,6 +191,9 @@ function BakeryWorkspace() {
       setConferenceItems([]);
       setReturns([]);
       setReturnItems([]);
+      setBakerySettings(null);
+      setRouteConfigs([]);
+      setOperatorProfiles([]);
       setDataLoading(false);
       return;
     }
@@ -188,6 +215,9 @@ function BakeryWorkspace() {
     let unsubConferenceItems: (() => void) | undefined;
     let unsubReturns: (() => void) | undefined;
     let unsubReturnItems: (() => void) | undefined;
+    let unsubBakerySettings: (() => void) | undefined;
+    let unsubRouteConfigs: (() => void) | undefined;
+    let unsubOperatorProfiles: (() => void) | undefined;
 
     const init = async () => {
       try {
@@ -214,6 +244,9 @@ function BakeryWorkspace() {
         let loadedConferenceItems = false;
         let loadedReturns = false;
         let loadedReturnItems = false;
+        let loadedSettings = false;
+        let loadedRouteConfigs = false;
+        let loadedOperatorProfiles = false;
 
         const checkDone = () => {
           if (
@@ -230,7 +263,10 @@ function BakeryWorkspace() {
             loadedConferences &&
             loadedConferenceItems &&
             loadedReturns &&
-            loadedReturnItems
+            loadedReturnItems &&
+            loadedSettings &&
+            loadedRouteConfigs &&
+            loadedOperatorProfiles
           ) {
             setDataLoading(false);
           }
@@ -312,6 +348,24 @@ function BakeryWorkspace() {
           loadedReturnItems = true;
           checkDone();
         });
+        unsubBakerySettings = subscribeBakerySettings(user.uid, (docData) => {
+          setBakerySettings(docData);
+          loadedSettings = true;
+          checkDone();
+        });
+        unsubRouteConfigs = subscribeRouteConfigs(user.uid, (rows) => {
+          setRouteConfigs(rows);
+          loadedRouteConfigs = true;
+          checkDone();
+        });
+        unsubOperatorProfiles = subscribeOperatorProfiles(
+          user.uid,
+          (rows) => {
+            setOperatorProfiles(rows);
+            loadedOperatorProfiles = true;
+            checkDone();
+          }
+        );
       } catch (err) {
         if (!cancelled) {
           setAsyncError(err instanceof Error ? err : new Error(String(err)));
@@ -337,6 +391,9 @@ function BakeryWorkspace() {
       unsubConferenceItems?.();
       unsubReturns?.();
       unsubReturnItems?.();
+      unsubBakerySettings?.();
+      unsubRouteConfigs?.();
+      unsubOperatorProfiles?.();
     };
   }, [authReady, user, pushToast]);
 
@@ -914,6 +971,154 @@ function BakeryWorkspace() {
     }
   };
 
+  const handleSaveBakerySettings = async (input: BakerySettingsInput) => {
+    try {
+      await saveBakerySettings(
+        user.uid,
+        bakerySettings,
+        input,
+        user.displayName ?? user.email ?? input.defaultOperatorName
+      );
+      pushToast('success', 'Configurações operacionais guardadas com sucesso.');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível guardar as configurações.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleCreateRouteConfig = async (input: RouteConfigInput) => {
+    try {
+      await createRouteConfig(user.uid, input, routeConfigs);
+      pushToast(
+        'success',
+        `Rota ${input.code.trim().toUpperCase()} criada com sucesso.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Não foi possível criar a rota.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleUpdateRouteConfig = async (
+    routeId: string,
+    input: RouteConfigInput
+  ) => {
+    try {
+      await updateRouteConfig(routeId, input, routeConfigs);
+      pushToast(
+        'success',
+        `Rota ${input.code.trim().toUpperCase()} atualizada.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível atualizar a rota.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleToggleRouteConfigStatus = async (route: RouteConfigRecord) => {
+    const nextStatus = route.status === 'ativo' ? 'inativo' : 'ativo';
+    try {
+      await toggleRouteConfigStatus(route.id, nextStatus);
+      pushToast(
+        'success',
+        `Rota "${route.name}" marcada como ${nextStatus === 'ativo' ? 'ativa' : 'inativa'}.`
+      );
+    } catch {
+      pushToast('error', 'Não foi possível alterar o estado da rota.');
+    }
+  };
+
+  const handleImportClientRoutes = async (): Promise<number> => {
+    try {
+      const count = await importMissingRoutesFromClients(
+        user.uid,
+        clients,
+        routeConfigs
+      );
+      if (count > 0) {
+        pushToast(
+          'success',
+          `${count} rota(s) importada(s) da ficha de clientes.`
+        );
+      } else {
+        pushToast(
+          'success',
+          'Todas as rotas dos clientes já estão configuradas.'
+        );
+      }
+      return count;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível importar as rotas dos clientes.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleCreateOperatorProfile = async (input: OperatorProfileInput) => {
+    try {
+      await createOperatorProfile(user.uid, input, operatorProfiles);
+      pushToast(
+        'success',
+        `Perfil ${input.code.trim().toUpperCase()} criado com sucesso.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível criar o perfil operacional.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleUpdateOperatorProfile = async (
+    profileId: string,
+    input: OperatorProfileInput
+  ) => {
+    try {
+      await updateOperatorProfile(profileId, input, operatorProfiles);
+      pushToast(
+        'success',
+        `Perfil ${input.code.trim().toUpperCase()} atualizado.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível atualizar o perfil operacional.';
+      pushToast('error', msg);
+      throw err;
+    }
+  };
+
+  const handleToggleOperatorProfileStatus = async (
+    profile: OperatorProfileRecord
+  ) => {
+    const nextStatus = profile.status === 'ativo' ? 'inativo' : 'ativo';
+    try {
+      await toggleOperatorProfileStatus(profile.id, nextStatus);
+      pushToast(
+        'success',
+        `Perfil "${profile.name}" marcado como ${nextStatus}.`
+      );
+    } catch {
+      pushToast('error', 'Não foi possível alterar o estado do perfil.');
+    }
+  };
+
   return (
     <>
       <AppShell
@@ -921,6 +1126,7 @@ function BakeryWorkspace() {
         onSelectModule={setActiveModule}
         userDisplayName={user.displayName ?? 'Operador'}
         userEmail={user.email ?? ''}
+        bakeryName={bakerySettings?.bakeryName}
         onSignOut={signOut}
       >
         {activeModule === 'dashboard' && (
@@ -976,6 +1182,7 @@ function BakeryWorkspace() {
             orderItems={orderItems}
             clients={clients}
             products={products}
+            bakerySettings={bakerySettings}
             loading={dataLoading}
             onCreateOrder={handleCreateOrder}
             onUpdateDraftOrder={handleUpdateDraftOrder}
@@ -1053,19 +1260,48 @@ function BakeryWorkspace() {
           />
         )}
 
-        {activeModule !== 'dashboard' &&
-          activeModule !== 'clientes' &&
-          activeModule !== 'produtos' &&
-          activeModule !== 'encomendas' &&
-          activeModule !== 'producao' &&
-          activeModule !== 'guias' &&
-          activeModule !== 'distribuicao' &&
-          activeModule !== 'conferencia' && (
-            <PlannedModuleView
-              moduleId={activeModule}
-              onBackToDashboard={() => setActiveModule('dashboard')}
-            />
-          )}
+        {activeModule === 'relatorios' && (
+          <ReportsView
+            clients={clients}
+            products={products}
+            orders={orders}
+            orderItems={orderItems}
+            productionSheets={productionSheets}
+            productionItems={productionItems}
+            deliveryNotes={deliveryNotes}
+            deliveryNoteItems={deliveryNoteItems}
+            deliveries={deliveries}
+            deliveryItems={deliveryItems}
+            conferences={conferences}
+            conferenceItems={conferenceItems}
+            returns={returns}
+            returnItems={returnItems}
+            bakerySettings={bakerySettings}
+            loading={dataLoading}
+          />
+        )}
+
+        {activeModule === 'configuracoes' && (
+          <SettingsView
+            settings={bakerySettings}
+            routes={routeConfigs}
+            profiles={operatorProfiles}
+            clients={clients}
+            products={products}
+            userDisplayName={user.displayName ?? 'Operador'}
+            userEmail={user.email ?? ''}
+            loading={dataLoading}
+            onSaveSettings={handleSaveBakerySettings}
+            onCreateRoute={handleCreateRouteConfig}
+            onUpdateRoute={handleUpdateRouteConfig}
+            onToggleRouteStatus={handleToggleRouteConfigStatus}
+            onImportClientRoutes={handleImportClientRoutes}
+            onCreateProfile={handleCreateOperatorProfile}
+            onUpdateProfile={handleUpdateOperatorProfile}
+            onToggleProfileStatus={handleToggleOperatorProfileStatus}
+            onNavigateToReports={() => setActiveModule('relatorios')}
+          />
+        )}
       </AppShell>
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

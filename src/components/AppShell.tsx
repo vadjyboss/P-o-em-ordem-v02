@@ -86,14 +86,14 @@ export const NAV_MODULES: NavItemConfig[] = [
     id: 'relatorios',
     label: 'Relatórios',
     group: 'system',
-    implemented: false,
+    implemented: true,
     icon: BarChart3,
   },
   {
     id: 'configuracoes',
     label: 'Configurações',
     group: 'system',
-    implemented: false,
+    implemented: true,
     icon: Settings,
   },
 ];
@@ -103,6 +103,7 @@ interface AppShellProps {
   onSelectModule: (id: ModuleId) => void;
   userDisplayName: string;
   userEmail: string;
+  bakeryName?: string;
   onSignOut: () => void;
   primaryAction?: React.ReactNode;
   children: React.ReactNode;
@@ -113,6 +114,7 @@ export function AppShell({
   onSelectModule,
   userDisplayName,
   userEmail,
+  bakeryName,
   onSignOut,
   primaryAction,
   children,
@@ -186,7 +188,7 @@ export function AppShell({
               PÃO EM ORDEM
             </p>
             <p className="text-[11px] text-[#6A5B50] whitespace-nowrap truncate">
-              Palácio do Pão · Teste
+              {bakeryName?.trim() || 'Palácio do Pão · Operação'}
             </p>
           </div>
         </div>

@@ -9,21 +9,6 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  console.log("[DIAG-PAYLOAD] Delivery Update:", {
-  status: 'entregue', // ou o status final aplicado
-  deliveredAt: cleanDeliveredAt,
-  receivedBy: cleanReceivedBy,
-  totalDeliveredQty: totalDeliveredQty,
-  totalPendingQty: totalPendingQty,
-  auditTrailLength: nextTrail.length,
-  updatedAtIsServerTimestamp: typeof serverTimestamp() === 'object' // Deve ser true
-});
-
-// SE estiveres a usar writeBatch para os items, adiciona também:
-console.log("[DIAG-PAYLOAD] Delivery Items Update:", {
-  // Lista as chaves exatas que estás a enviar para cada item
-  keysBeingUpdated: ['deliveredQty', 'pendingQty', 'isRecorded', 'divergenceReason', 'divergenceNotes', 'overLimitAuthorized', 'updatedAt']
-});
   updateDoc,
   where,
   writeBatch,
@@ -38,6 +23,9 @@ import {
 } from '../data/capeVerdeSeed';
 import {auth, db, handleFirestoreError, OperationType} from '../firebase';
 import {
+  ALL_MODULE_IDS,
+  BakerySettingsInput,
+  BakerySettingsRecord,
   ClientFormInput,
   ClientRecord,
   ConferenceDivergenceReason,
@@ -66,6 +54,12 @@ import {
   isDeliveryConcluded,
   isOrderEditable,
   isProductionSheetTerminal,
+  ModuleId,
+  OPERATOR_ROLES,
+  OperatorProfileInput,
+  OperatorProfileRecord,
+  OperatorRole,
+  ORDER_CUTOFF_MODES,
   ORDER_STATUS_TRANSITIONS,
   OrderDispatchLineAvailability,
   OrderFormInput,
@@ -85,6 +79,8 @@ import {
   ReturnRecord,
   ReturnRectifyInput,
   ReturnStatus,
+  RouteConfigInput,
+  RouteConfigRecord,
 } from '../types/bakery';
 import {
   computeConferenceLineQuantities,
@@ -105,19 +101,24 @@ import {
   deriveProductionSheetStatus,
   formatProductionQty,
 } from '../utils/production';
+import {deriveMissingRouteConfigsFromClients} from '../utils/settings';
 import {
   BLUEPRINT_CONSTRAINTS,
   deriveDistributorId,
   normalizeProductionQty,
+  sanitizeBakerySettingsInput,
   sanitizeClientInput,
   sanitizeConferenceSaveInput,
   sanitizeDeliveryCreateInput,
   sanitizeDeliveryNoteInput,
+  sanitizeOperatorProfileInput,
   sanitizeOrderInput,
   sanitizeProductInput,
   sanitizeProductionSheetInput,
   sanitizeReturnCreateInput,
   sanitizeReturnRectifyInput,
+  sanitizeRouteConfigInput,
+  validateBakerySettingsInput,
   validateCancellationReason,
   validateConferenceInput,
   validateConferenceRectifyInput,
@@ -126,9 +127,11 @@ import {
   validateDeliveryInterruptionInput,
   validateDeliveryNoteCreate,
   validateDeliveryOutcomeInput,
+  validateOperatorProfileInput,
   validateProductionQuantity,
   validateReturnCreateInput,
   validateReturnRectifyInput,
+  validateRouteConfigInput,
 } from '../utils/validation';
 
 function generateSafeDocId(prefix: string): string {
@@ -3205,6 +3208,31 @@ export async function recordDeliveryOutcome(
     updatedAt: serverTimestamp(),
   };
 
+  console.log('[DIAG-PAYLOAD] Delivery Update:', {
+    status: outcome.status,
+    deliveredAt: cleanDeliveredAt,
+    receivedBy: cleanReceivedBy,
+    totalDeliveredQty: outcome.totalDeliveredQty,
+    totalPendingQty: outcome.totalPendingQty,
+    auditTrailLength: nextTrail.length,
+    updatedAtIsServerTimestamp: typeof deliveryUpdatePayload.updatedAt === 'object',
+  });
+
+  if (itemsToUpdate.length > 0) {
+    console.log('[DIAG-PAYLOAD] Delivery Items Update:', {
+      itemsToUpdateCount: itemsToUpdate.length,
+      keysBeingUpdated: [
+        'deliveredQty',
+        'pendingQty',
+        'isRecorded',
+        'divergenceReason',
+        'divergenceNotes',
+        'overLimitAuthorized',
+        'updatedAt',
+      ],
+    });
+  }
+
   const orderPlan = resolveOrderConclusionPlan(
     delivery,
     outcome.status,
@@ -4551,7 +4579,393 @@ export async function rectifyReturnWithItems(
   return 'retificada';
 }
 
+// --- Stage 8: Configurações (Parâmetros da Padaria, Rotas, Perfis de Acesso & Primavera) ---
 
+function mapBakerySettingsDoc(
+  id: string,
+  data: Record<string, unknown>
+): BakerySettingsRecord {
+  const cutoffModeRaw = String(data.cutoffMode ?? 'aviso');
+  const cutoffMode = ORDER_CUTOFF_MODES.includes(
+    cutoffModeRaw as BakerySettingsRecord['cutoffMode']
+  )
+    ? (cutoffModeRaw as BakerySettingsRecord['cutoffMode'])
+    : 'aviso';
+  const rawDelimiter = String(data.primaveraCsvDelimiter ?? ';');
+  const vatRate = Number(data.primaveraDefaultVatRate);
 
+  return {
+    id,
+    ownerId: String(data.ownerId ?? ''),
+    bakeryName: String(data.bakeryName ?? 'Padaria Palácio do Pão'),
+    tradeNif: String(data.tradeNif ?? ''),
+    address: String(data.address ?? ''),
+    phone: String(data.phone ?? ''),
+    email: String(data.email ?? ''),
+    currencyCode: 'CVE',
+    defaultOperatorName: String(data.defaultOperatorName ?? 'Administração'),
+    defaultShift: data.defaultShift === 'tarde' ? 'tarde' : 'manha',
+    morningOrderCutoff: String(data.morningOrderCutoff ?? '18:00'),
+    afternoonOrderCutoff: String(data.afternoonOrderCutoff ?? '11:00'),
+    cutoffMode,
+    cutoffNotes: String(data.cutoffNotes ?? ''),
+    primaveraCompanyCode: String(data.primaveraCompanyCode ?? 'PALACIOPAO'),
+    primaveraOrderSeries: String(data.primaveraOrderSeries ?? 'ENC'),
+    primaveraDeliverySeries: String(data.primaveraDeliverySeries ?? 'GR'),
+    primaveraReturnSeries: String(data.primaveraReturnSeries ?? 'DEV'),
+    primaveraDefaultVatRate: Number.isFinite(vatRate) ? vatRate : 15,
+    primaveraCsvDelimiter: rawDelimiter === ',' ? ',' : ';',
+    primaveraIncludeTestDataDefault:
+      data.primaveraIncludeTestDataDefault === false ? false : true,
+    auditTrail: Array.isArray(data.auditTrail)
+      ? data.auditTrail.map((item) => String(item))
+      : [],
+    createdAt: data.createdAt,
+    updatedAt: data.updatedAt,
+  };
+}
 
+export function subscribeBakerySettings(
+  ownerId: string,
+  onData: (settings: BakerySettingsRecord | null) => void
+): Unsubscribe {
+  const path = 'bakery_settings';
+  const q = query(collection(db, path), where('ownerId', '==', ownerId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      if (snapshot.empty) {
+        onData(null);
+        return;
+      }
+      const primaryDoc =
+        snapshot.docs.find((d) => d.id === ownerId) ?? snapshot.docs[0];
+      onData(
+        mapBakerySettingsDoc(
+          primaryDoc.id,
+          primaryDoc.data() as Record<string, unknown>
+        )
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
 
+export async function saveBakerySettings(
+  ownerId: string,
+  existingSettings: BakerySettingsRecord | null,
+  rawInput: BakerySettingsInput,
+  operatorName: string
+): Promise<void> {
+  const clean = sanitizeBakerySettingsInput(rawInput);
+  const errors = validateBakerySettingsInput(clean);
+  const firstError = Object.values(errors).find((msg) => Boolean(msg));
+  if (firstError) {
+    throw new Error(firstError);
+  }
+
+  const path = `bakery_settings/${ownerId}`;
+  const nowIso = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  const cleanOp = operatorName.trim().slice(0, 80) || 'Administração';
+  const entry = `${nowIso} · Configurações guardadas por ${cleanOp} (Corte manhã ${clean.morningOrderCutoff}, tarde ${clean.afternoonOrderCutoff}, Primavera ${clean.primaveraCompanyCode})`;
+
+  let currentRecord = existingSettings;
+  if (!currentRecord) {
+    try {
+      const q = query(
+        collection(db, 'bakery_settings'),
+        where('ownerId', '==', ownerId)
+      );
+      const snap = await getDocs(q);
+      const existingDoc = snap.docs.find((d) => d.id === ownerId);
+      if (existingDoc) {
+        currentRecord = mapBakerySettingsDoc(
+          existingDoc.id,
+          existingDoc.data() as Record<string, unknown>
+        );
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'bakery_settings');
+    }
+  }
+
+  if (!currentRecord) {
+    try {
+      await setDoc(doc(db, 'bakery_settings', ownerId), {
+        ownerId,
+        ...clean,
+        currencyCode: 'CVE',
+        auditTrail: [entry],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  try {
+    await updateDoc(doc(db, 'bakery_settings', ownerId), {
+      ...clean,
+      auditTrail: appendAuditTrail(currentRecord.auditTrail ?? [], entry),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeRouteConfigs(
+  ownerId: string,
+  onData: (routes: RouteConfigRecord[]) => void
+): Unsubscribe {
+  const path = 'route_configs';
+  const q = query(collection(db, path), where('ownerId', '==', ownerId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows: RouteConfigRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId ?? ''),
+          code: String(data.code ?? ''),
+          name: String(data.name ?? ''),
+          zone: String(data.zone ?? ''),
+          defaultShift: data.defaultShift === 'tarde' ? 'tarde' : 'manha',
+          cutoffTime: String(data.cutoffTime ?? ''),
+          vehicleOrTeam: String(data.vehicleOrTeam ?? ''),
+          notes: String(data.notes ?? ''),
+          status: data.status === 'inativo' ? 'inativo' : 'ativo',
+          isTestData: Boolean(data.isTestData),
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt,
+        };
+      });
+      rows.sort((a, b) => a.code.localeCompare(b.code, 'pt'));
+      onData(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createRouteConfig(
+  ownerId: string,
+  rawInput: RouteConfigInput,
+  existingRoutes: RouteConfigRecord[]
+): Promise<string> {
+  const clean = sanitizeRouteConfigInput(rawInput);
+  const errors = validateRouteConfigInput(clean, existingRoutes);
+  const firstError = Object.values(errors).find((msg) => Boolean(msg));
+  if (firstError) {
+    throw new Error(firstError);
+  }
+
+  const id = generateSafeDocId('rte');
+  const path = `route_configs/${id}`;
+  try {
+    await setDoc(doc(db, 'route_configs', id), {
+      ownerId,
+      ...clean,
+      isTestData: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateRouteConfig(
+  routeId: string,
+  rawInput: RouteConfigInput,
+  existingRoutes: RouteConfigRecord[]
+): Promise<void> {
+  const clean = sanitizeRouteConfigInput(rawInput);
+  const errors = validateRouteConfigInput(clean, existingRoutes, routeId);
+  const firstError = Object.values(errors).find((msg) => Boolean(msg));
+  if (firstError) {
+    throw new Error(firstError);
+  }
+
+  const path = `route_configs/${routeId}`;
+  try {
+    await updateDoc(doc(db, 'route_configs', routeId), {
+      ...clean,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleRouteConfigStatus(
+  routeId: string,
+  nextStatus: EntityStatus
+): Promise<void> {
+  const path = `route_configs/${routeId}`;
+  try {
+    await updateDoc(doc(db, 'route_configs', routeId), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function importMissingRoutesFromClients(
+  ownerId: string,
+  clients: ClientRecord[],
+  existingRoutes: RouteConfigRecord[]
+): Promise<number> {
+  const missing = deriveMissingRouteConfigsFromClients(clients, existingRoutes);
+  if (missing.length === 0) return 0;
+
+  try {
+    for (let i = 0; i < missing.length; i += 10) {
+      const chunk = missing.slice(i, i + 10);
+      const batch = writeBatch(db);
+      for (const routeInput of chunk) {
+        const clean = sanitizeRouteConfigInput(routeInput);
+        const id = generateSafeDocId('rte');
+        batch.set(doc(db, 'route_configs', id), {
+          ownerId,
+          ...clean,
+          isTestData: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+    return missing.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'route_configs');
+  }
+}
+
+export function subscribeOperatorProfiles(
+  ownerId: string,
+  onData: (profiles: OperatorProfileRecord[]) => void
+): Unsubscribe {
+  const path = 'operator_profiles';
+  const q = query(collection(db, path), where('ownerId', '==', ownerId));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const rows: OperatorProfileRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        const rawRole = String(data.role ?? 'distribuicao');
+        const role: OperatorRole = OPERATOR_ROLES.includes(
+          rawRole as OperatorRole
+        )
+          ? (rawRole as OperatorRole)
+          : 'distribuicao';
+        const rawModules = Array.isArray(data.allowedModules)
+          ? data.allowedModules
+              .map((m) => String(m) as ModuleId)
+              .filter((m) => ALL_MODULE_IDS.includes(m))
+          : ['dashboard' as ModuleId];
+
+        return {
+          id: d.id,
+          ownerId: String(data.ownerId ?? ''),
+          code: String(data.code ?? ''),
+          name: String(data.name ?? ''),
+          email: String(data.email ?? ''),
+          role,
+          allowedModules:
+            rawModules.length > 0 ? rawModules : ['dashboard'],
+          defaultRoute: String(data.defaultRoute ?? ''),
+          notes: String(data.notes ?? ''),
+          status: data.status === 'inativo' ? 'inativo' : 'ativo',
+          isTestData: Boolean(data.isTestData),
+          createdAt: data.createdAt,
+          updatedAt: data.updatedAt,
+        };
+      });
+      rows.sort((a, b) => a.code.localeCompare(b.code, 'pt'));
+      onData(rows);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createOperatorProfile(
+  ownerId: string,
+  rawInput: OperatorProfileInput,
+  existingProfiles: OperatorProfileRecord[]
+): Promise<string> {
+  const clean = sanitizeOperatorProfileInput(rawInput);
+  const errors = validateOperatorProfileInput(clean, existingProfiles);
+  const firstError = Object.values(errors).find((msg) => Boolean(msg));
+  if (firstError) {
+    throw new Error(firstError);
+  }
+
+  const id = generateSafeDocId('prf');
+  const path = `operator_profiles/${id}`;
+  try {
+    await setDoc(doc(db, 'operator_profiles', id), {
+      ownerId,
+      ...clean,
+      isTestData: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateOperatorProfile(
+  profileId: string,
+  rawInput: OperatorProfileInput,
+  existingProfiles: OperatorProfileRecord[]
+): Promise<void> {
+  const clean = sanitizeOperatorProfileInput(rawInput);
+  const errors = validateOperatorProfileInput(
+    clean,
+    existingProfiles,
+    profileId
+  );
+  const firstError = Object.values(errors).find((msg) => Boolean(msg));
+  if (firstError) {
+    throw new Error(firstError);
+  }
+
+  const path = `operator_profiles/${profileId}`;
+  try {
+    await updateDoc(doc(db, 'operator_profiles', profileId), {
+      ...clean,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleOperatorProfileStatus(
+  profileId: string,
+  nextStatus: EntityStatus
+): Promise<void> {
+  const path = `operator_profiles/${profileId}`;
+  try {
+    await updateDoc(doc(db, 'operator_profiles', profileId), {
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}

@@ -1115,6 +1115,161 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidBakerySettings(data) {
+      return data.keys().hasAll([
+          'ownerId', 'bakeryName', 'tradeNif', 'address', 'phone', 'email',
+          'currencyCode', 'defaultOperatorName', 'defaultShift',
+          'morningOrderCutoff', 'afternoonOrderCutoff', 'cutoffMode', 'cutoffNotes',
+          'primaveraCompanyCode', 'primaveraOrderSeries', 'primaveraDeliverySeries',
+          'primaveraReturnSeries', 'primaveraDefaultVatRate', 'primaveraCsvDelimiter',
+          'primaveraIncludeTestDataDefault', 'auditTrail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'bakeryName', 'tradeNif', 'address', 'phone', 'email',
+          'currencyCode', 'defaultOperatorName', 'defaultShift',
+          'morningOrderCutoff', 'afternoonOrderCutoff', 'cutoffMode', 'cutoffNotes',
+          'primaveraCompanyCode', 'primaveraOrderSeries', 'primaveraDeliverySeries',
+          'primaveraReturnSeries', 'primaveraDefaultVatRate', 'primaveraCsvDelimiter',
+          'primaveraIncludeTestDataDefault', 'auditTrail', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.bakeryName is string
+        && data.bakeryName.size() >= 2
+        && data.bakeryName.size() <= 120
+        && data.tradeNif is string
+        && data.tradeNif.size() <= 20
+        && (data.tradeNif.size() == 0 || data.tradeNif.matches('^[0-9]{9}$'))
+        && data.address is string
+        && data.address.size() >= 2
+        && data.address.size() <= 200
+        && data.phone is string
+        && data.phone.size() >= 3
+        && data.phone.size() <= 60
+        && data.email is string
+        && data.email.size() <= 120
+        && (data.email.size() == 0 || data.email.matches('^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$'))
+        && data.currencyCode == 'CVE'
+        && data.defaultOperatorName is string
+        && data.defaultOperatorName.size() >= 2
+        && data.defaultOperatorName.size() <= 120
+        && data.defaultShift in ['manha', 'tarde']
+        && data.morningOrderCutoff is string
+        && data.morningOrderCutoff.size() == 5
+        && data.morningOrderCutoff.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        && data.afternoonOrderCutoff is string
+        && data.afternoonOrderCutoff.size() == 5
+        && data.afternoonOrderCutoff.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+        && data.cutoffMode in ['aviso', 'bloqueio', 'livre']
+        && data.cutoffNotes is string
+        && data.cutoffNotes.size() <= 300
+        && data.primaveraCompanyCode is string
+        && data.primaveraCompanyCode.size() >= 2
+        && data.primaveraCompanyCode.size() <= 24
+        && data.primaveraCompanyCode.matches('^[A-Z0-9\\-_]+$')
+        && data.primaveraOrderSeries is string
+        && data.primaveraOrderSeries.size() >= 1
+        && data.primaveraOrderSeries.size() <= 12
+        && data.primaveraOrderSeries.matches('^[A-Z0-9\\-_]+$')
+        && data.primaveraDeliverySeries is string
+        && data.primaveraDeliverySeries.size() >= 1
+        && data.primaveraDeliverySeries.size() <= 12
+        && data.primaveraDeliverySeries.matches('^[A-Z0-9\\-_]+$')
+        && data.primaveraReturnSeries is string
+        && data.primaveraReturnSeries.size() >= 1
+        && data.primaveraReturnSeries.size() <= 12
+        && data.primaveraReturnSeries.matches('^[A-Z0-9\\-_]+$')
+        && data.primaveraDefaultVatRate is number
+        && data.primaveraDefaultVatRate >= 0
+        && data.primaveraDefaultVatRate <= 30
+        && data.primaveraCsvDelimiter in [';', ',']
+        && data.primaveraIncludeTestDataDefault is bool
+        && data.auditTrail is list
+        && data.auditTrail.size() >= 1
+        && data.auditTrail.size() <= 30
+        && data.auditTrail[0] is string
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRouteConfig(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'name', 'zone', 'defaultShift', 'cutoffTime',
+          'vehicleOrTeam', 'notes', 'status', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'name', 'zone', 'defaultShift', 'cutoffTime',
+          'vehicleOrTeam', 'notes', 'status', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string
+        && data.code.size() >= 2
+        && data.code.size() <= 32
+        && data.code.matches('^[A-Z0-9\\-_]+$')
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 60
+        && data.zone is string
+        && data.zone.size() >= 2
+        && data.zone.size() <= 60
+        && data.defaultShift in ['manha', 'tarde']
+        && data.cutoffTime is string
+        && data.cutoffTime.size() <= 5
+        && (data.cutoffTime.size() == 0 || data.cutoffTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$'))
+        && data.vehicleOrTeam is string
+        && data.vehicleOrTeam.size() <= 80
+        && data.notes is string
+        && data.notes.size() <= 300
+        && data.status in ['ativo', 'inativo']
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOperatorProfile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'code', 'name', 'email', 'role', 'allowedModules',
+          'defaultRoute', 'notes', 'status', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'name', 'email', 'role', 'allowedModules',
+          'defaultRoute', 'notes', 'status', 'isTestData', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string
+        && data.code.size() >= 2
+        && data.code.size() <= 32
+        && data.code.matches('^[A-Z0-9\\-_]+$')
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 120
+        && data.email is string
+        && data.email.size() <= 120
+        && (data.email.size() == 0 || data.email.matches('^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$'))
+        && data.role in ['administracao', 'producao', 'expedicao', 'distribuicao', 'conferencia']
+        && data.allowedModules is list
+        && data.allowedModules.size() >= 1
+        && data.allowedModules.size() <= 10
+        && data.allowedModules[0] is string
+        && data.allowedModules.hasOnly([
+          'dashboard', 'clientes', 'produtos', 'encomendas', 'producao',
+          'guias', 'distribuicao', 'conferencia', 'relatorios', 'configuracoes'
+        ])
+        && data.defaultRoute is string
+        && data.defaultRoute.size() <= 60
+        && data.notes is string
+        && data.notes.size() <= 300
+        && data.status in ['ativo', 'inativo']
+        && data.isTestData is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /workspaces/{workspaceId} {
@@ -2031,6 +2186,121 @@ service cloud.firestore {
 
       allow delete: if isEmailVerified()
         && isValidId(itemId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+
+    match /bakery_settings/{settingsId} {
+      allow get: if isEmailVerified()
+        && isValidId(settingsId)
+        && settingsId == request.auth.uid
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(settingsId)
+        && settingsId == request.auth.uid
+        && isValidBakerySettings(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(settingsId)
+        && settingsId == request.auth.uid
+        && isValidBakerySettings(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().currencyCode == existing().currencyCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().auditTrail.size() <= 30
+        && (
+          incoming().auditTrail.size() > existing().auditTrail.size()
+          || existing().auditTrail.size() == 30
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'bakeryName', 'tradeNif', 'address', 'phone', 'email',
+          'defaultOperatorName', 'defaultShift', 'morningOrderCutoff',
+          'afternoonOrderCutoff', 'cutoffMode', 'cutoffNotes',
+          'primaveraCompanyCode', 'primaveraOrderSeries',
+          'primaveraDeliverySeries', 'primaveraReturnSeries',
+          'primaveraDefaultVatRate', 'primaveraCsvDelimiter',
+          'primaveraIncludeTestDataDefault', 'auditTrail', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /route_configs/{routeId} {
+      allow get: if isEmailVerified()
+        && isValidId(routeId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(routeId)
+        && isValidRouteConfig(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(routeId)
+        && isValidRouteConfig(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'code', 'name', 'zone', 'defaultShift', 'cutoffTime',
+            'vehicleOrTeam', 'notes', 'status', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(routeId)
+        && existing().ownerId == request.auth.uid
+        && existing().isTestData == true;
+    }
+
+    match /operator_profiles/{profileId} {
+      allow get: if isEmailVerified()
+        && isValidId(profileId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isEmailVerified()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(profileId)
+        && isValidOperatorProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(profileId)
+        && isValidOperatorProfile(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().isTestData == existing().isTestData
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'code', 'name', 'email', 'role', 'allowedModules',
+            'defaultRoute', 'notes', 'status', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(profileId)
         && existing().ownerId == request.auth.uid
         && existing().isTestData == true;
     }
