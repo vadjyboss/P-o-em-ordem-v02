@@ -1622,7 +1622,14 @@ export function runStage6Suite(): {passed: number; checks: string[]} {
   return {passed: checks.length, checks};
 }
 
-const result = runStage6Suite();
-console.log(
-  `STAGE6_TESTS_PASSED (${result.passed}/${result.checks.length}):\n- ${result.checks.join('\n- ')}`
-);
+const isDirectExecution =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  process.argv.some((arg) => arg.endsWith('stage6.conferences.test.ts'));
+
+if (isDirectExecution) {
+  const result = runStage6Suite();
+  console.log(
+    `STAGE6_TESTS_PASSED (${result.passed}/${result.checks.length}):\n- ${result.checks.join('\n- ')}`
+  );
+}

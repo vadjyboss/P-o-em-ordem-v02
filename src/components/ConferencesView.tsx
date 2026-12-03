@@ -132,8 +132,16 @@ export function ConferencesView({
   const [returnInitialDeliveryId, setReturnInitialDeliveryId] = useState<
     string | null
   >(null);
-  const [rectifyingReturn, setRectifyingReturn] =
-    useState<ReturnRecord | null>(null);
+  const [rectifyingReturnId, setRectifyingReturnId] = useState<string | null>(
+    null
+  );
+  const rectifyingReturn = useMemo(
+    () =>
+      rectifyingReturnId
+        ? (returns.find((r) => r.id === rectifyingReturnId) ?? null)
+        : null,
+    [returns, rectifyingReturnId]
+  );
 
   const rowSummaries = useMemo(
     () =>
@@ -383,7 +391,7 @@ export function ConferencesView({
             );
           }}
           onOpenReturnModal={(deliveryId) => openReturnFor(deliveryId)}
-          onOpenRectifyReturnModal={(ret) => setRectifyingReturn(ret)}
+          onOpenRectifyReturnModal={(ret) => setRectifyingReturnId(ret.id)}
           initialRectifyOpen={pendingConferenceRectify}
           onConsumeInitialRectify={() => setPendingConferenceRectify(false)}
         />
@@ -406,7 +414,7 @@ export function ConferencesView({
           returnItems={returnItems}
           deliveryItems={deliveryItems}
           userDisplayName={userDisplayName}
-          onClose={() => setRectifyingReturn(null)}
+          onClose={() => setRectifyingReturnId(null)}
           onSubmitRectify={onRectifyReturn}
         />
       </>
@@ -1039,7 +1047,7 @@ export function ConferencesView({
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             <button
                               type="button"
-                              onClick={() => setRectifyingReturn(ret)}
+                              onClick={() => setRectifyingReturnId(ret.id)}
                               className="min-h-[36px] px-3 py-1 rounded-lg border border-[#DCD4C8] bg-white hover:bg-[#FFF7ED] hover:border-[#9A4D16] text-xs font-semibold text-[#9A4D16] inline-flex items-center gap-1 cursor-pointer"
                             >
                               <ShieldAlert className="w-3.5 h-3.5" />
@@ -1075,7 +1083,7 @@ export function ConferencesView({
         returnItems={returnItems}
         deliveryItems={deliveryItems}
         userDisplayName={userDisplayName}
-        onClose={() => setRectifyingReturn(null)}
+        onClose={() => setRectifyingReturnId(null)}
         onSubmitRectify={onRectifyReturn}
       />
     </div>

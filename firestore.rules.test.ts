@@ -1184,6 +1184,55 @@ export function runStage5DeliveryConclusionSuite(): {passed: number; checks: str
     ),
     true
   );
+  assert.equal(
+    evaluateDeliveryItemUpdateRule(
+      'di_1',
+      {
+        ...baseItem,
+        deliveredQty: 48,
+        pendingQty: 2,
+        isRecorded: true,
+        divergenceReason: 'falta_produto',
+      },
+      simulateMergeUpdate(baseItem, {
+        deliveredQty: 50,
+        pendingQty: 0,
+        isRecorded: true,
+        divergenceReason: '',
+        divergenceNotes: '',
+        overLimitAuthorized: false,
+        correctedBy: 'Distribuidor Teste',
+        correctedAt: '2026-11-25T08:00:00.000Z',
+        correctionReason: 'Acerto após conferência de retorno',
+        updatedAt: REQ_TIME,
+      }),
+      'entregue_com_divergencia',
+      authOk
+    ),
+    true
+  );
+  assert.equal(
+    evaluateDeliveryItemUpdateRule(
+      'di_1',
+      {
+        ...baseItem,
+        deliveredQty: 48,
+        pendingQty: 2,
+        isRecorded: true,
+        divergenceReason: 'falta_produto',
+      },
+      simulateMergeUpdate(baseItem, {
+        deliveredQty: 50,
+        pendingQty: 0,
+        isRecorded: true,
+        divergenceReason: '',
+        updatedAt: REQ_TIME,
+      }),
+      'entregue_com_divergencia',
+      authOk
+    ),
+    false
+  );
   checks.push('7. Impossibilidade de edição silenciosa pós-conclusão');
 
   // 8. Simulação de merge parcial para saída (Action 1) e interrupção (Action 3)

@@ -3516,6 +3516,15 @@ export async function correctConcludedDelivery(
     );
   }
 
+  if (
+    allDeliveryItems.length === 0 ||
+    rawInput.lines.some((l) => l.itemId.startsWith('pending_'))
+  ) {
+    throw new Error(
+      'Os artigos da distribuição ainda estão a sincronizar com o servidor. Aguarde um instante e tente novamente.'
+    );
+  }
+
   const errs = validateDeliveryCorrectionInput(rawInput);
   const firstErr =
     errs.correctedBy ?? errs.correctionReason ?? errs.outcomeError;
@@ -3547,15 +3556,36 @@ export async function correctConcludedDelivery(
     rawInput.mode
   );
 
+  if (
+    !Number.isFinite(outcome.totalDeliveredQty) ||
+    !Number.isFinite(outcome.totalPendingQty)
+  ) {
+    throw new Error('Totais de entrega inválidos. Verifique as quantidades.');
+  }
+
+  if (
+    outcome.totalDeliveredQty > delivery.totalDispatchedQty &&
+    !cleanOverLimitAuth
+  ) {
+    throw new Error(
+      'O total entregue excede o total expedido na distribuição. Ative a autorização excecional e registe a justificação.'
+    );
+  }
+
   const itemsToUpdate = computeChangedDeliveryItems(
     allDeliveryItems,
     rawInput.lines,
     rawInput.mode
   );
 
+  const baseCorrectionCount = Number.isFinite(delivery.correctionCount)
+    ? delivery.correctionCount
+    : 0;
+  const nextCorrectionCount = baseCorrectionCount + 1;
+
   const nextTrail = appendAuditTrail(
     delivery.auditTrail,
-    `${nowIso} · Correção auditada #${delivery.correctionCount + 1} por ${cleanCorrectedBy}: ${cleanCorrectionReason}`
+    `${nowIso} · Correção auditada #${nextCorrectionCount} por ${cleanCorrectedBy}: ${cleanCorrectionReason}`
   );
 
   const deliveryUpdatePayload = {
@@ -3569,7 +3599,7 @@ export async function correctConcludedDelivery(
     overLimitJustification: cleanOverLimitJustification,
     totalDeliveredQty: outcome.totalDeliveredQty,
     totalPendingQty: outcome.totalPendingQty,
-    correctionCount: delivery.correctionCount + 1,
+    correctionCount: nextCorrectionCount,
     lastCorrectedBy: cleanCorrectedBy,
     lastCorrectedAt: nowIso.slice(0, 40),
     lastCorrectionReason: cleanCorrectionReason,
@@ -3581,8 +3611,8 @@ export async function correctConcludedDelivery(
 
   if (itemsToUpdate.length > 0) {
     try {
-      for (let i = 0; i < itemsToUpdate.length; i += 10) {
-        const chunk = itemsToUpdate.slice(i, i + 10);
+      for (let i = 0; i < itemsToUpdate.length; i += 5) {
+        const chunk = itemsToUpdate.slice(i, i + 5);
         const batch = writeBatch(db);
         for (const item of chunk) {
           batch.update(doc(db, 'delivery_items', item.existing.id), {
@@ -3601,6 +3631,48 @@ export async function correctConcludedDelivery(
         await batch.commit();
       }
     } catch (error) {
+      let serverDeliveryStatus = 'unknown';
+      try {
+        const snap = await getDocFromServer(doc(db, 'deliveries', delivery.id));
+        if (snap.exists()) {
+          serverDeliveryStatus = String(snap.data().status ?? 'missing');
+        }
+      } catch {
+        serverDeliveryStatus = 'server_read_failed';
+      }
+      console.error(
+        '[Stage5-CorrDiag]',
+        JSON.stringify({
+          step: 'delivery_items_update',
+          deliveryId: delivery.id,
+          firebaseCode:
+            typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as {code?: unknown}).code)
+              : 'unknown',
+          firebaseMsg:
+            error instanceof Error ? error.message : String(error ?? 'unknown'),
+          emailVerified: auth.currentUser?.emailVerified === true,
+          serverDeliveryStatus,
+          itemsToUpdateCount: itemsToUpdate.length,
+          itemDiagnostics: itemsToUpdate.map((item) => ({
+            itemId: item.existing.id,
+            ownerMatchesAuth: Boolean(
+              auth.currentUser?.uid &&
+                item.existing.ownerId === auth.currentUser.uid
+            ),
+            dispatchedQty: item.existing.dispatchedQty,
+            deliveredQty: item.deliveredQty,
+            pendingQty: item.pendingQty,
+            isRecorded: item.isRecorded,
+            divergenceReason: item.divergenceReason,
+            divergenceNotesLen: item.divergenceNotes.length,
+            overLimitAuthorized: item.overLimitAuthorized,
+            correctedByLen: cleanCorrectedBy.length,
+            correctedAtLen: nowIso.slice(0, 40).length,
+            correctionReasonLen: cleanCorrectionReason.length,
+          })),
+        })
+      );
       handleFirestoreError(error, OperationType.UPDATE, 'delivery_items');
     }
   }
@@ -3608,6 +3680,77 @@ export async function correctConcludedDelivery(
   try {
     await updateDoc(doc(db, 'deliveries', delivery.id), deliveryUpdatePayload);
   } catch (error) {
+    try {
+      const serverSnap = await getDocFromServer(doc(db, 'deliveries', delivery.id));
+      const serverData = serverSnap.exists()
+        ? (serverSnap.data() as Record<string, unknown>)
+        : (rawDeliverySnapshots.get(delivery.id) ?? null);
+      const fullDiag = diagnoseDeliveryAgainstRules(
+        delivery.id,
+        'correctConcludedDelivery',
+        'deliveries_update',
+        serverData,
+        delivery,
+        deliveryUpdatePayload
+      );
+      console.error(
+        '[Stage5-CorrDiag]',
+        JSON.stringify({
+          step: 'deliveries_update',
+          deliveryId: delivery.id,
+          firebaseCode:
+            typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as {code?: unknown}).code)
+              : 'unknown',
+          firebaseMsg:
+            error instanceof Error ? error.message : String(error ?? 'unknown'),
+          emailVerified: fullDiag.emailVerified,
+          schemaCheck: fullDiag.schemaCheck,
+          failedFields: fullDiag.failedFields,
+          failedConclusionChecks: fullDiag.failedConclusionChecks,
+          serverFacts: serverData
+            ? {
+                serverDocExists: serverSnap.exists(),
+                serverStatus: String(serverData.status ?? ''),
+                serverCorrectionCount: serverData.correctionCount ?? null,
+                serverAuditTrailLen: Array.isArray(serverData.auditTrail)
+                  ? serverData.auditTrail.length
+                  : -1,
+                serverIsTestData: serverData.isTestData ?? null,
+              }
+            : {serverDocExists: false},
+          payloadSummary: {
+            status: deliveryUpdatePayload.status,
+            deliveredAtLen: deliveryUpdatePayload.deliveredAt.length,
+            receivedByLen: deliveryUpdatePayload.receivedBy.length,
+            hasDivergence: deliveryUpdatePayload.hasDivergence,
+            divergenceSummaryLen: deliveryUpdatePayload.divergenceSummary.length,
+            overLimitAuthorized: deliveryUpdatePayload.overLimitAuthorized,
+            overLimitJustificationLen:
+              deliveryUpdatePayload.overLimitJustification.length,
+            totalDeliveredQty: deliveryUpdatePayload.totalDeliveredQty,
+            totalPendingQty: deliveryUpdatePayload.totalPendingQty,
+            correctionCount: deliveryUpdatePayload.correctionCount,
+            lastCorrectedByLen: deliveryUpdatePayload.lastCorrectedBy.length,
+            lastCorrectedAtLen: deliveryUpdatePayload.lastCorrectedAt.length,
+            lastCorrectionReasonLen:
+              deliveryUpdatePayload.lastCorrectionReason.length,
+            auditTrailLen: deliveryUpdatePayload.auditTrail.length,
+            payloadKeys: Object.keys(deliveryUpdatePayload),
+          },
+        })
+      );
+    } catch {
+      console.error(
+        '[Stage5-CorrDiag]',
+        JSON.stringify({
+          step: 'deliveries_update',
+          deliveryId: delivery.id,
+          diagReadFailed: true,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        })
+      );
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 
@@ -4501,12 +4644,27 @@ export async function rectifyReturnWithItems(
     scopedExistingItems.map((it) => [it.deliveryItemId, it])
   );
 
+  let serverReturnData: Record<string, unknown> | null = null;
+  try {
+    const preSnap = await getDocFromServer(doc(db, 'returns', existingReturn.id));
+    if (preSnap.exists()) {
+      serverReturnData = preSnap.data() as Record<string, unknown>;
+    }
+  } catch {
+    serverReturnData = null;
+  }
+
   const nowIso = new Date().toISOString();
   const rectifiedAtIso = nowIso.slice(0, 40);
-  const nextCount =
-    (Number.isFinite(existingReturn.rectificationCount)
-      ? existingReturn.rectificationCount
-      : 0) + 1;
+  const currentServerCount =
+    serverReturnData && typeof serverReturnData.rectificationCount === 'number' && Number.isFinite(serverReturnData.rectificationCount)
+      ? serverReturnData.rectificationCount
+      : serverReturnData && !('rectificationCount' in serverReturnData)
+        ? 0
+        : Number.isFinite(existingReturn.rectificationCount)
+          ? existingReturn.rectificationCount
+          : 0;
+  const nextCount = currentServerCount + 1;
 
   const itemsToUpdate: Array<{
     existing: ReturnItemRecord;
@@ -4595,8 +4753,12 @@ export async function rectifyReturnWithItems(
     clean.overLimitAuthorized && clean.overLimitJustification
       ? ` · Aut. excecional: ${clean.overLimitJustification}`
       : '';
+  const serverAuditTrail =
+    serverReturnData && Array.isArray(serverReturnData.auditTrail)
+      ? serverReturnData.auditTrail.map(String)
+      : existingReturn.auditTrail ?? [];
   const nextTrail = appendAuditTrail(
-    existingReturn.auditTrail ?? [],
+    serverAuditTrail,
     `${nowIso} · Retificação #${nextCount} por ${clean.rectifiedBy}: ${clean.rectificationReason} · Total devolvido: ${totalReturnedQty}${overLimitNote}`
   );
 
@@ -4618,53 +4780,171 @@ export async function rectifyReturnWithItems(
     updatedAt: serverTimestamp(),
   };
 
-  const totalItemOps = itemsToUpdate.length + itemsToCreate.length;
-  if (totalItemOps <= 5) {
+  const buildAndLogSafeReturnRectifyDiag = async (
+    stepName: string,
+    err: unknown
+  ): Promise<string> => {
+    const firebaseCode =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as {code?: unknown}).code)
+        : 'unknown';
+    const firebaseMsg =
+      err instanceof Error ? err.message : String(err ?? 'unknown');
+    let serverData: Record<string, unknown> | null = serverReturnData;
+    let serverReadFailed = false;
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'returns', existingReturn.id), returnUpdatePayload);
-      for (const item of itemsToUpdate) {
-        batch.update(
-          doc(db, 'return_items', item.existing.id),
-          item.payload
-        );
-      }
-      for (const item of itemsToCreate) {
-        batch.set(doc(db, 'return_items', item.itemId), item.payload);
-      }
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, returnPath);
-    }
-  } else {
-    try {
-      await updateDoc(
-        doc(db, 'returns', existingReturn.id),
-        returnUpdatePayload
-      );
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, returnPath);
+      const snap = await getDocFromServer(doc(db, 'returns', existingReturn.id));
+      serverData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+    } catch {
+      serverReadFailed = true;
     }
 
-    const combinedOps: Array<
-      | {kind: 'update'; id: string; payload: Record<string, unknown>}
-      | {kind: 'create'; id: string; payload: Record<string, unknown>}
-    > = [
-      ...itemsToUpdate.map((it) => ({
-        kind: 'update' as const,
-        id: it.existing.id,
-        payload: it.payload,
-      })),
-      ...itemsToCreate.map((it) => ({
-        kind: 'create' as const,
-        id: it.itemId,
-        payload: it.payload,
-      })),
+    const expectedReturnKeys = [
+      'ownerId', 'code', 'conferenceId', 'deliveryId', 'deliveryCode',
+      'deliveryNoteId', 'deliveryNoteCode', 'orderId', 'orderCode',
+      'clientId', 'clientCode', 'clientName', 'route', 'status', 'reason',
+      'returnedAt', 'responsibleName', 'notes', 'itemCount',
+      'totalReturnedQty', 'productSummary', 'rectificationCount',
+      'lastRectifiedBy', 'lastRectifiedAt', 'lastRectificationReason',
+      'auditTrail', 'isTestData', 'createdAt', 'updatedAt',
     ];
+    const mergedForCheck: Record<string, unknown> = {
+      ...(serverData ?? {}),
+      ...returnUpdatePayload,
+    };
+    const missingReturnKeys = expectedReturnKeys.filter((k) => !(k in mergedForCheck));
+    const extraReturnKeys = Object.keys(mergedForCheck).filter(
+      (k) => !expectedReturnKeys.includes(k)
+    );
+    const failedRuleChecks: string[] = [];
+    if (missingReturnKeys.length > 0) {
+      failedRuleChecks.push(`missingKeys:${missingReturnKeys.join(',')}`);
+    }
+    if (extraReturnKeys.length > 0) {
+      failedRuleChecks.push(`extraKeys:${extraReturnKeys.join(',')}`);
+    }
+    if (serverData) {
+      if (serverData.ownerId !== auth.currentUser?.uid) failedRuleChecks.push('ownerMismatch');
+      if (typeof serverData.clientName !== 'string' || serverData.clientName.length < 2) {
+        failedRuleChecks.push(`badClientName:${classifySafeFieldType(serverData.clientName)}`);
+      }
+      if (typeof serverData.route !== 'string' || serverData.route.length < 2) {
+        failedRuleChecks.push(`badRoute:${classifySafeFieldType(serverData.route)}`);
+      }
+      if (typeof serverData.conferenceId !== 'string' && 'conferenceId' in serverData) {
+        failedRuleChecks.push(`badConferenceId:${classifySafeFieldType(serverData.conferenceId)}`);
+      }
+      if (!isRealFirestoreTimestamp(serverData.createdAt)) {
+        failedRuleChecks.push(`badCreatedAt:${classifySafeFieldType(serverData.createdAt)}`);
+      }
+      if (typeof serverData.isTestData !== 'boolean') {
+        failedRuleChecks.push(`badIsTestData:${classifySafeFieldType(serverData.isTestData)}`);
+      }
+    }
 
+    const diagPayload = {
+      step: stepName,
+      returnId: existingReturn.id,
+      firebaseCode,
+      firebaseMsg,
+      emailVerified: auth.currentUser?.emailVerified === true,
+      serverReadFailed,
+      itemsToUpdateCount: itemsToUpdate.length,
+      itemsToCreateCount: itemsToCreate.length,
+      failedRuleChecks,
+      serverFacts: serverData
+        ? {
+            serverDocExists: true,
+            serverKeysCount: Object.keys(serverData).length,
+            serverKeys: Object.keys(serverData),
+            serverStatus: String(serverData.status ?? 'missing'),
+            serverHasAuditTrail: Array.isArray(serverData.auditTrail),
+            serverAuditTrailLen: Array.isArray(serverData.auditTrail)
+              ? serverData.auditTrail.length
+              : -1,
+            serverRectificationCount: serverData.rectificationCount ?? 'missing',
+            serverOwnerMatchesAuth: Boolean(
+              auth.currentUser?.uid && serverData.ownerId === auth.currentUser.uid
+            ),
+            serverConferenceIdLen:
+              typeof serverData.conferenceId === 'string'
+                ? serverData.conferenceId.length
+                : classifySafeFieldType(serverData.conferenceId),
+            serverIsTestData: serverData.isTestData ?? null,
+          }
+        : {serverDocExists: false},
+      payloadSummary: {
+        status: returnUpdatePayload.status,
+        reason: returnUpdatePayload.reason,
+        returnedAtLen: String(returnUpdatePayload.returnedAt).length,
+        responsibleNameLen: String(returnUpdatePayload.responsibleName).length,
+        notesLen: String(returnUpdatePayload.notes).length,
+        itemCount: returnUpdatePayload.itemCount,
+        totalReturnedQty: returnUpdatePayload.totalReturnedQty,
+        productSummaryLen: String(returnUpdatePayload.productSummary).length,
+        rectificationCount: returnUpdatePayload.rectificationCount,
+        lastRectifiedByLen: String(returnUpdatePayload.lastRectifiedBy).length,
+        lastRectifiedAtLen: String(returnUpdatePayload.lastRectifiedAt).length,
+        lastRectificationReasonLen: String(
+          returnUpdatePayload.lastRectificationReason
+        ).length,
+        auditTrailLen: returnUpdatePayload.auditTrail.length,
+      },
+      updateItemDiagnostics: itemsToUpdate.map((it) => ({
+        itemId: it.existing.id,
+        dispatchedQty: it.existing.dispatchedQty,
+        returnedQty: it.payload.returnedQty,
+        overLimitAuthorized: it.payload.overLimitAuthorized,
+        reason: it.payload.reason,
+      })),
+      createItemDiagnostics: itemsToCreate.map((it) => ({
+        itemId: it.itemId,
+        dispatchedQty: it.payload.dispatchedQty,
+        returnedQty: it.payload.returnedQty,
+        overLimitAuthorized: it.payload.overLimitAuthorized,
+        reason: it.payload.reason,
+      })),
+    };
+    const serialized = JSON.stringify(diagPayload);
+    console.error('[Stage6-RetRectDiag]', serialized);
+    return serialized;
+  };
+
+  try {
+    await updateDoc(
+      doc(db, 'returns', existingReturn.id),
+      returnUpdatePayload
+    );
+  } catch (error) {
+    const diagJson = await buildAndLogSafeReturnRectifyDiag('returns_update', error);
     try {
-      for (let i = 0; i < combinedOps.length; i += 5) {
-        const chunk = combinedOps.slice(i, i + 5);
+      handleFirestoreError(error, OperationType.UPDATE, returnPath);
+    } catch (wrapped) {
+      const baseMsg = wrapped instanceof Error ? wrapped.message : String(wrapped);
+      throw new Error(`${baseMsg} | [Stage6-RetRectDiag] ${diagJson}`);
+    }
+  }
+
+  const combinedOps: Array<
+    | {kind: 'update'; id: string; payload: Record<string, unknown>}
+    | {kind: 'create'; id: string; payload: Record<string, unknown>}
+  > = [
+    ...itemsToUpdate.map((it) => ({
+      kind: 'update' as const,
+      id: it.existing.id,
+      payload: it.payload,
+    })),
+    ...itemsToCreate.map((it) => ({
+      kind: 'create' as const,
+      id: it.itemId,
+      payload: it.payload,
+    })),
+  ];
+
+  if (combinedOps.length > 0) {
+    try {
+      for (let i = 0; i < combinedOps.length; i += 2) {
+        const chunk = combinedOps.slice(i, i + 2);
         const batch = writeBatch(db);
         for (const op of chunk) {
           if (op.kind === 'update') {
@@ -4676,7 +4956,13 @@ export async function rectifyReturnWithItems(
         await batch.commit();
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, 'return_items');
+      const diagJson = await buildAndLogSafeReturnRectifyDiag('return_items_batch', error);
+      try {
+        handleFirestoreError(error, OperationType.UPDATE, 'return_items');
+      } catch (wrapped) {
+        const baseMsg = wrapped instanceof Error ? wrapped.message : String(wrapped);
+        throw new Error(`${baseMsg} | [Stage6-RetRectDiag] ${diagJson}`);
+      }
     }
   }
 
