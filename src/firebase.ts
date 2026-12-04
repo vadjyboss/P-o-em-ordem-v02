@@ -1,9 +1,37 @@
 import {initializeApp} from 'firebase/app';
+import {
+  initializeAppCheck,
+  ReCaptchaEnterpriseProvider,
+  ReCaptchaV3Provider,
+} from 'firebase/app-check';
 import {getAuth} from 'firebase/auth';
 import {doc, getDocFromServer, getFirestore} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+
+const recaptchaSiteKey = (
+  import.meta.env.VITE_RECAPTCHA_SITE_KEY ||
+  firebaseConfig.recaptchaSiteKey ||
+  ''
+).trim();
+
+const appCheckProvider = (
+  import.meta.env.VITE_APP_CHECK_PROVIDER || 'v3'
+)
+  .trim()
+  .toLowerCase();
+
+if (typeof window !== 'undefined' && recaptchaSiteKey) {
+  initializeAppCheck(app, {
+    provider:
+      appCheckProvider === 'enterprise'
+        ? new ReCaptchaEnterpriseProvider(recaptchaSiteKey)
+        : new ReCaptchaV3Provider(recaptchaSiteKey),
+    isTokenAutoRefreshEnabled: true,
+  });
+}
+
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
