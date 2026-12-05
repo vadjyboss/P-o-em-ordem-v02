@@ -103,6 +103,19 @@ import {
 } from '../utils/production';
 import {deriveMissingRouteConfigsFromClients} from '../utils/settings';
 import {
+  createWorkflowChildId,
+  createWorkflowDocumentId,
+  createWorkflowFingerprint,
+  getMissingWorkflowChildren,
+  isWorkflowComplete,
+  WORKFLOW_CHILD_BATCH_SIZE,
+} from '../utils/workflow';
+import {
+  DEMO_RESET_COLLECTION_ORDER,
+  DemoResetRecord,
+  getDemoResetRecordIds,
+} from '../utils/demoReset';
+import {
   BLUEPRINT_CONSTRAINTS,
   deriveDistributorId,
   normalizeProductionQty,
@@ -137,6 +150,142 @@ import {
 function generateSafeDocId(prefix: string): string {
   const random = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
   return `${prefix}_${random}`;
+}
+
+interface WorkflowChildDocument {
+  id: string;
+  data: Record<string, unknown>;
+}
+
+interface ResumableWorkflowInput {
+  ownerId: string;
+  parentCollection: string;
+  parentId: string;
+  parentField: string;
+  parentData: Record<string, unknown>;
+  childCollection: string;
+  children: WorkflowChildDocument[];
+  fingerprint: string;
+}
+
+type ListenerErrorHandler = (error: Error) => void;
+
+function notifyListenerError(
+  error: unknown,
+  path: string,
+  onError: ListenerErrorHandler
+): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  onError(new Error(`Erro ao carregar ${path}: ${detail}`));
+}
+
+function handleResumableWorkflowError(error: unknown, path: string): never {
+  try {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  } catch (loggedError) {
+    const detail =
+      loggedError instanceof Error ? loggedError.message : String(loggedError);
+    throw new Error(
+      `A operação não foi concluída. Se já tinha começado a gravar, repita com o mesmo código e os mesmos dados para retomar sem duplicar registos. ${detail}`
+    );
+  }
+}
+
+async function createParentWithChildrenResumable({
+  ownerId,
+  parentCollection,
+  parentId,
+  parentField,
+  parentData,
+  childCollection,
+  children,
+  fingerprint,
+}: ResumableWorkflowInput): Promise<void> {
+  const parentRef = doc(db, parentCollection, parentId);
+  let parentExists = false;
+  let existingParentData: Record<string, unknown> | undefined;
+  try {
+    const parentSnapshot = await getDoc(parentRef);
+    if (parentSnapshot.exists()) {
+      parentExists = true;
+      existingParentData = parentSnapshot.data();
+    }
+  } catch (error) {
+    handleResumableWorkflowError(error, `${parentCollection}/${parentId}`);
+  }
+  if (
+    existingParentData &&
+    (existingParentData.ownerId !== ownerId ||
+      existingParentData.creationFingerprint !== fingerprint)
+  ) {
+    throw new Error(
+      'Já existe um registo com este código. Atualize os dados e tente novamente.'
+    );
+  }
+  if (existingParentData && isWorkflowComplete(existingParentData)) return;
+
+  let existingChildIds = new Set<string>();
+  try {
+    const childSnapshot = await getDocs(
+      query(collection(db, childCollection), where('ownerId', '==', ownerId))
+    );
+    existingChildIds = new Set(
+      childSnapshot.docs
+        .filter((child) => child.data()[parentField] === parentId)
+        .map((child) => child.id)
+    );
+  } catch (error) {
+    handleResumableWorkflowError(error, childCollection);
+  }
+
+  const missingChildren = getMissingWorkflowChildren(children, existingChildIds);
+  const initialBatch = writeBatch(db);
+  if (!parentExists) {
+    initialBatch.set(parentRef, parentData);
+  }
+  const firstChildren = missingChildren.slice(0, WORKFLOW_CHILD_BATCH_SIZE);
+  for (const child of firstChildren) {
+    initialBatch.set(doc(db, childCollection, child.id), child.data);
+  }
+
+  if (!parentExists || firstChildren.length > 0) {
+    try {
+      await initialBatch.commit();
+    } catch (error) {
+      handleResumableWorkflowError(
+        error,
+        `${parentCollection}/${parentId}`
+      );
+    }
+  }
+
+  for (
+    let index = firstChildren.length;
+    index < missingChildren.length;
+    index += WORKFLOW_CHILD_BATCH_SIZE
+  ) {
+    const batch = writeBatch(db);
+    for (const child of missingChildren.slice(
+      index,
+      index + WORKFLOW_CHILD_BATCH_SIZE
+    )) {
+      batch.set(doc(db, childCollection, child.id), child.data);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleResumableWorkflowError(error, childCollection);
+    }
+  }
+
+  try {
+    await updateDoc(parentRef, {
+      isComplete: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleResumableWorkflowError(error, `${parentCollection}/${parentId}`);
+  }
 }
 
 async function getExistingIds(
@@ -373,35 +522,33 @@ export async function seedCapeVerdeTestData(ownerId: string): Promise<void> {
 }
 
 export async function resetCapeVerdeTestData(ownerId: string): Promise<void> {
-  // Remove existing test records owned by user in dependency order, chunked by 2 to respect Firestore batch rule-read limits
-  const collectionsToClear = [
-    'delivery_items',
-    'deliveries',
-    'delivery_note_items',
-    'delivery_notes',
-    'production_items',
-    'production_sheets',
-    'order_items',
-    'orders',
-    'clients',
-    'products',
-  ] as const;
-  for (const colName of collectionsToClear) {
+  const recordsByCollection: Record<string, DemoResetRecord[]> = {};
+  for (const colName of DEMO_RESET_COLLECTION_ORDER) {
     try {
-      const q = query(
-        collection(db, colName),
-        where('ownerId', '==', ownerId),
-        where('isTestData', '==', true)
+      const snap = await getDocs(
+        query(collection(db, colName), where('ownerId', '==', ownerId))
       );
-      const snap = await getDocs(q);
-      for (let i = 0; i < snap.docs.length; i += 2) {
-        const chunk = snap.docs.slice(i, i + 2);
-        const batch = writeBatch(db);
-        chunk.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
-      }
+      recordsByCollection[colName] = snap.docs.map((d) => ({
+        ...d.data(),
+        id: d.id,
+      }));
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, colName);
+      handleFirestoreError(error, OperationType.LIST, colName);
+    }
+  }
+
+  const resetRecordIds = getDemoResetRecordIds(ownerId, recordsByCollection);
+  for (const colName of DEMO_RESET_COLLECTION_ORDER) {
+    const ids = resetRecordIds[colName] ?? [];
+    for (let index = 0; index < ids.length; index += 2) {
+      const chunk = ids.slice(index, index + 2);
+      const batch = writeBatch(db);
+      chunk.forEach((id) => batch.delete(doc(db, colName, id)));
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, colName);
+      }
     }
   }
 
@@ -410,7 +557,8 @@ export async function resetCapeVerdeTestData(ownerId: string): Promise<void> {
 
 export function subscribeClients(
   ownerId: string,
-  onData: (clients: ClientRecord[]) => void
+  onData: (clients: ClientRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'clients';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -440,14 +588,15 @@ export function subscribeClients(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
 
 export function subscribeProducts(
   ownerId: string,
-  onData: (products: ProductRecord[]) => void
+  onData: (products: ProductRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'products';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -475,21 +624,24 @@ export function subscribeProducts(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
 
 export function subscribeOrders(
   ownerId: string,
-  onData: (orders: OrderRecord[]) => void
+  onData: (orders: OrderRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'orders';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
   return onSnapshot(
     q,
     (snapshot) => {
-      const rows: OrderRecord[] = snapshot.docs.map((d) => {
+      const rows: OrderRecord[] = snapshot.docs
+        .filter((d) => isWorkflowComplete(d.data()))
+        .map((d) => {
         const data = d.data();
         return {
           id: d.id,
@@ -520,14 +672,15 @@ export function subscribeOrders(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
 
 export function subscribeOrderItems(
   ownerId: string,
-  onData: (items: OrderItemRecord[]) => void
+  onData: (items: OrderItemRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'order_items';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -565,7 +718,7 @@ export function subscribeOrderItems(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
@@ -681,8 +834,12 @@ export async function createOrderWithItems(
   targetStatus: 'rascunho' | 'confirmada'
 ): Promise<string> {
   const clean = sanitizeOrderInput(rawInput);
-  const orderId = generateSafeDocId('ord');
-  const orderPath = `orders/${orderId}`;
+  const orderId = await createWorkflowDocumentId('ord', ownerId, clean.code);
+  const fingerprint = await createWorkflowFingerprint({
+    input: clean,
+    clientId: client.id,
+    targetStatus,
+  });
 
   const totalAmount =
     Math.round(
@@ -692,8 +849,7 @@ export async function createOrderWithItems(
       ) * 100
     ) / 100;
 
-  try {
-    await setDoc(doc(db, 'orders', orderId), {
+  const parentData = {
       ownerId,
       code: clean.code,
       clientId: client.id,
@@ -710,23 +866,16 @@ export async function createOrderWithItems(
       hasDivergence: false,
       divergenceNote: '',
       isTestData: false,
+      isComplete: false,
+      creationFingerprint: fingerprint,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, orderPath);
-  }
-
-  // Write order_items in chunks of 2 to stay safely below Firestore's 20 rule-read batch limit
-  try {
-    for (let i = 0; i < clean.items.length; i += 2) {
-      const chunk = clean.items.slice(i, i + 2);
-      const batch = writeBatch(db);
-      for (const item of chunk) {
-        const itemId = generateSafeDocId('oi');
-        const subtotal =
-          Math.round(item.orderedQty * item.unitPrice * 100) / 100;
-        batch.set(doc(db, 'order_items', itemId), {
+  };
+  const children = clean.items.map((item, index) => {
+    const subtotal = Math.round(item.orderedQty * item.unitPrice * 100) / 100;
+    return {
+      id: createWorkflowChildId('oi', orderId, index),
+      data: {
           ownerId,
           orderId,
           productId: item.productId,
@@ -744,13 +893,20 @@ export async function createOrderWithItems(
           isTestData: false,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'order_items');
-  }
+      },
+    };
+  });
+
+  await createParentWithChildrenResumable({
+    ownerId,
+    parentCollection: 'orders',
+    parentId: orderId,
+    parentField: 'orderId',
+    parentData,
+    childCollection: 'order_items',
+    children,
+    fingerprint,
+  });
 
   return orderId;
 }
@@ -764,13 +920,20 @@ export async function updateDraftOrderWithItems(
   existingItems: OrderItemRecord[],
   targetStatus: 'rascunho' | 'confirmada'
 ): Promise<void> {
-  if (!isOrderEditable(currentStatus)) {
-    throw new Error(
-      'Esta encomenda já foi confirmada ou avançou de fase e não pode ser editada livremente.'
-    );
-  }
-
   const clean = sanitizeOrderInput(rawInput);
+  const fingerprintInput = {
+    ...clean,
+    items: clean.items.map((item) => {
+      const normalized = {...item};
+      delete normalized.existingItemId;
+      return normalized;
+    }),
+  };
+  const fingerprint = await createWorkflowFingerprint({
+    input: fingerprintInput,
+    clientId: client.id,
+    targetStatus,
+  });
   const totalAmount =
     Math.round(
       clean.items.reduce(
@@ -779,63 +942,153 @@ export async function updateDraftOrderWithItems(
       ) * 100
     ) / 100;
 
-  // Step 1: Update, delete, and create order_items WHILE order is still in editable status
+  const orderRef = doc(db, 'orders', orderId);
+  let orderData: Record<string, unknown>;
+  try {
+    const snapshot = await getDoc(orderRef);
+    if (!snapshot.exists()) {
+      throw new Error('A encomenda deixou de existir.');
+    }
+    orderData = snapshot.data();
+  } catch (error) {
+    if (error instanceof Error && error.message === 'A encomenda deixou de existir.') {
+      throw error;
+    }
+    handleResumableWorkflowError(error, `orders/${orderId}`);
+  }
+  if (orderData.ownerId !== ownerId) {
+    throw new Error('A encomenda não pertence a este utilizador.');
+  }
+  const pendingEditFingerprint = String(orderData.pendingEditFingerprint ?? '');
+  if (
+    !pendingEditFingerprint &&
+    orderData.lastEditFingerprint === fingerprint
+  ) {
+    return;
+  }
+
+  const formExistingIds = new Set(existingItems.map((item) => item.id));
   const keptExistingIds = new Set(
     clean.items
       .map((item) => item.existingItemId)
       .filter((id): id is string => Boolean(id))
   );
-
-  const itemsToDelete = existingItems.filter((it) => !keptExistingIds.has(it.id));
-  try {
-    for (let i = 0; i < itemsToDelete.length; i += 2) {
-      const chunk = itemsToDelete.slice(i, i + 2);
-      const batch = writeBatch(db);
-      for (const it of chunk) {
-        batch.delete(doc(db, 'order_items', it.id));
-      }
-      await batch.commit();
+  for (const id of keptExistingIds) {
+    if (!formExistingIds.has(id)) {
+      throw new Error('Um dos artigos da encomenda deixou de existir. Atualize e tente novamente.');
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, 'order_items');
   }
 
-  const itemsToUpdate = clean.items.filter((it) => Boolean(it.existingItemId));
+  let currentItemIds: Set<string>;
   try {
-    for (let i = 0; i < itemsToUpdate.length; i += 2) {
-      const chunk = itemsToUpdate.slice(i, i + 2);
-      const batch = writeBatch(db);
-      for (const item of chunk) {
-        const subtotal =
-          Math.round(item.orderedQty * item.unitPrice * 100) / 100;
-        batch.update(doc(db, 'order_items', item.existingItemId!), {
-          internalCode: item.internalCode.slice(0, 32),
-          primaveraRef: item.primaveraRef.slice(0, 40),
-          productName: item.productName.slice(0, 120),
-          category: item.category,
-          unit: item.unit,
-          unitPrice: item.unitPrice,
-          subtotal,
-          orderedQty: item.orderedQty,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-    }
+    const snapshot = await getDocs(
+      query(collection(db, 'order_items'), where('ownerId', '==', ownerId))
+    );
+    currentItemIds = new Set(snapshot.docs
+      .filter((item) => item.data().orderId === orderId)
+      .map((item) => item.id));
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, 'order_items');
+    handleResumableWorkflowError(error, 'order_items');
+  }
+  for (const id of keptExistingIds) {
+    if (!currentItemIds.has(id)) {
+      throw new Error('Um dos artigos da encomenda deixou de existir. Atualize e tente novamente.');
+    }
   }
 
-  const itemsToCreate = clean.items.filter((it) => !it.existingItemId);
-  try {
-    for (let i = 0; i < itemsToCreate.length; i += 2) {
-      const chunk = itemsToCreate.slice(i, i + 2);
-      const batch = writeBatch(db);
-      for (const item of chunk) {
-        const itemId = generateSafeDocId('oi');
-        const subtotal =
-          Math.round(item.orderedQty * item.unitPrice * 100) / 100;
-        batch.set(doc(db, 'order_items', itemId), {
+  if (pendingEditFingerprint) {
+    if (pendingEditFingerprint !== fingerprint) {
+      throw new Error(
+        'Existe uma edição pendente diferente. Reutilize os mesmos dados da edição anterior.'
+      );
+    }
+  } else {
+    if (
+      !isOrderEditable(currentStatus) ||
+      !isOrderEditable(orderData.status as OrderStatus)
+    ) {
+      throw new Error(
+        'Esta encomenda já foi confirmada ou avançou de fase e não pode ser editada livremente.'
+      );
+    }
+    try {
+      await updateDoc(orderRef, {
+        pendingEditFingerprint: fingerprint,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleResumableWorkflowError(error, `orders/${orderId}`);
+    }
+  }
+
+  const newChildIds = new Set(
+    clean.items.flatMap((item, index) =>
+      item.existingItemId
+        ? []
+        : [
+            createWorkflowChildId(
+              'oi',
+              `${orderId}_${fingerprint.slice(0, 12)}`,
+              index
+            ),
+          ]
+    )
+  );
+  const itemsToDelete = Array.from(currentItemIds).filter(
+    (id) => !keptExistingIds.has(id) && !newChildIds.has(id)
+  );
+  for (let index = 0; index < itemsToDelete.length; index += 2) {
+    const batch = writeBatch(db);
+    for (const item of itemsToDelete.slice(index, index + 2)) {
+      batch.delete(doc(db, 'order_items', item));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleResumableWorkflowError(error, 'order_items');
+    }
+  }
+
+  const itemsToUpdate = clean.items.filter(
+    (item) => Boolean(item.existingItemId)
+  );
+  for (let index = 0; index < itemsToUpdate.length; index += 2) {
+    const batch = writeBatch(db);
+    for (const item of itemsToUpdate.slice(index, index + 2)) {
+      const itemId = item.existingItemId;
+      if (!itemId) continue;
+      const subtotal = Math.round(item.orderedQty * item.unitPrice * 100) / 100;
+      batch.update(doc(db, 'order_items', itemId), {
+        internalCode: item.internalCode.slice(0, 32),
+        primaveraRef: item.primaveraRef.slice(0, 40),
+        productName: item.productName.slice(0, 120),
+        category: item.category,
+        unit: item.unit,
+        unitPrice: item.unitPrice,
+        subtotal,
+        orderedQty: item.orderedQty,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleResumableWorkflowError(error, 'order_items');
+    }
+  }
+
+  const newChildren = clean.items.flatMap((item, index) => {
+    if (item.existingItemId) return [];
+    const itemId = createWorkflowChildId(
+      'oi',
+      `${orderId}_${fingerprint.slice(0, 12)}`,
+      index
+    );
+    if (currentItemIds.has(itemId)) return [];
+    const subtotal = Math.round(item.orderedQty * item.unitPrice * 100) / 100;
+    return [{
+      id: itemId,
+      data: {
           ownerId,
           orderId,
           productId: item.productId,
@@ -853,18 +1106,23 @@ export async function updateDraftOrderWithItems(
           isTestData: false,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
+      },
+    }];
+  });
+  for (let index = 0; index < newChildren.length; index += 2) {
+    const batch = writeBatch(db);
+    for (const child of newChildren.slice(index, index + 2)) {
+      batch.set(doc(db, 'order_items', child.id), child.data);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'order_items');
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleResumableWorkflowError(error, 'order_items');
+    }
   }
 
-  // Step 2: Update order header & optionally transition status to 'confirmada'
-  const orderPath = `orders/${orderId}`;
   try {
-    await updateDoc(doc(db, 'orders', orderId), {
+    await updateDoc(orderRef, {
       clientId: client.id,
       clientCode: client.code.slice(0, 32),
       clientName: client.name.slice(0, 120),
@@ -876,10 +1134,12 @@ export async function updateDraftOrderWithItems(
       totalAmount,
       itemCount: clean.items.length,
       status: targetStatus,
+      pendingEditFingerprint: '',
+      lastEditFingerprint: fingerprint,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, orderPath);
+    handleResumableWorkflowError(error, `orders/${orderId}`);
   }
 }
 
@@ -925,14 +1185,17 @@ export async function transitionOrderStatus(
 
 export function subscribeProductionSheets(
   ownerId: string,
-  onData: (sheets: ProductionSheetRecord[]) => void
+  onData: (sheets: ProductionSheetRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'production_sheets';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
   return onSnapshot(
     q,
     (snapshot) => {
-      const rows: ProductionSheetRecord[] = snapshot.docs.map((d) => {
+      const rows: ProductionSheetRecord[] = snapshot.docs
+        .filter((d) => isWorkflowComplete(d.data()))
+        .map((d) => {
         const data = d.data();
         return {
           id: d.id,
@@ -970,14 +1233,15 @@ export function subscribeProductionSheets(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
 
 export function subscribeProductionItems(
   ownerId: string,
-  onData: (items: ProductionItemRecord[]) => void
+  onData: (items: ProductionItemRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'production_items';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -1022,7 +1286,7 @@ export function subscribeProductionItems(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
@@ -1040,8 +1304,7 @@ export async function createProductionSheetWithItems(
   }
 
   const clean = sanitizeProductionSheetInput(rawInput);
-  const sheetId = generateSafeDocId('ps');
-  const sheetPath = `production_sheets/${sheetId}`;
+  const sheetId = await createWorkflowDocumentId('ps', ownerId, clean.code);
 
   const sourceOrderIdsSet = new Set<string>();
   const sourceOrderCodesSet = new Set<string>();
@@ -1083,8 +1346,12 @@ export async function createProductionSheetWithItems(
       normalizedItems.reduce((sum, item) => sum + item.plannedQty, 0) * 100
     ) / 100;
 
-  try {
-    await setDoc(doc(db, 'production_sheets', sheetId), {
+  const fingerprint = await createWorkflowFingerprint({
+    input: clean,
+    items: normalizedItems,
+    operatorName,
+  });
+  const parentData = {
       ownerId,
       code: clean.code,
       productionDate: clean.productionDate,
@@ -1104,21 +1371,14 @@ export async function createProductionSheetWithItems(
       notes: clean.notes,
       lastUpdatedBy: operatorName.trim().slice(0, 120),
       isTestData: false,
+      isComplete: false,
+      creationFingerprint: fingerprint,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, sheetPath);
-  }
-
-  // Write production_items in chunks of 2 to stay safely below Firestore's 20 rule-read batch limit
-  try {
-    for (let i = 0; i < normalizedItems.length; i += 2) {
-      const chunk = normalizedItems.slice(i, i + 2);
-      const batch = writeBatch(db);
-      for (const item of chunk) {
-        const itemId = generateSafeDocId('pi');
-        batch.set(doc(db, 'production_items', itemId), {
+  };
+  const children = normalizedItems.map((item, index) => ({
+    id: createWorkflowChildId('pi', sheetId, index),
+    data: {
           ownerId,
           sheetId,
           productId: item.productId,
@@ -1140,13 +1400,19 @@ export async function createProductionSheetWithItems(
           isTestData: false,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'production_items');
-  }
+    },
+  }));
+
+  await createParentWithChildrenResumable({
+    ownerId,
+    parentCollection: 'production_sheets',
+    parentId: sheetId,
+    parentField: 'sheetId',
+    parentData,
+    childCollection: 'production_items',
+    children,
+    fingerprint,
+  });
 
   return sheetId;
 }
@@ -1366,14 +1632,17 @@ export async function deleteOpenProductionSheet(
 
 export function subscribeDeliveryNotes(
   ownerId: string,
-  onData: (notes: DeliveryNoteRecord[]) => void
+  onData: (notes: DeliveryNoteRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'delivery_notes';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
   return onSnapshot(
     q,
     (snapshot) => {
-      const rows: DeliveryNoteRecord[] = snapshot.docs.map((d) => {
+      const rows: DeliveryNoteRecord[] = snapshot.docs
+        .filter((d) => isWorkflowComplete(d.data()))
+        .map((d) => {
         const data = d.data();
         return {
           id: d.id,
@@ -1426,14 +1695,15 @@ export function subscribeDeliveryNotes(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
 
 export function subscribeDeliveryNoteItems(
   ownerId: string,
-  onData: (items: DeliveryNoteItemRecord[]) => void
+  onData: (items: DeliveryNoteItemRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'delivery_note_items';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -1472,7 +1742,7 @@ export function subscribeDeliveryNoteItems(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
@@ -1488,9 +1758,12 @@ export async function createDeliveryNoteWithItems(
   allowDuplicateOperation = false
 ): Promise<string> {
   const clean = sanitizeDeliveryNoteInput(rawInput);
+  const noteId = await createWorkflowDocumentId('gr', ownerId, clean.code);
   const validationErrors = validateDeliveryNoteCreate(
     clean,
-    existingNotes.map((n) => ({id: n.id, code: n.code}))
+    existingNotes
+      .filter((note) => note.id !== noteId)
+      .map((n) => ({id: n.id, code: n.code}))
   );
   const firstError = Object.values(validationErrors).find(Boolean);
   if (firstError) {
@@ -1519,7 +1792,13 @@ export async function createDeliveryNoteWithItems(
       .sort()
       .join('|');
     const duplicateActiveNote = existingNotes.find((n) => {
-      if (n.orderId !== order.id || n.status !== 'emitida') return false;
+      if (
+        n.id === noteId ||
+        n.orderId !== order.id ||
+        n.status !== 'emitida'
+      ) {
+        return false;
+      }
       const nItems = existingNoteItems
         .filter((it) => it.noteId === n.id)
         .map((it) => `${it.productId}:${it.dispatchedQty}`)
@@ -1547,16 +1826,18 @@ export async function createDeliveryNoteWithItems(
   const totalDispatchedQty =
     Math.round(activeLines.reduce((s, l) => s + l.dispatchedQty, 0) * 100) / 100;
 
-  const noteId = generateSafeDocId('gr');
-  const notePath = `delivery_notes/${noteId}`;
   const issuedAtIso = new Date().toISOString();
   const rectInfo = clean.rectifiesNoteCode
     ? ` (retifica ${clean.rectifiesNoteCode})`
     : '';
   const auditEntry = `${issuedAtIso} · Emitida por ${clean.issuedBy}${rectInfo} · Preparada por ${clean.preparedBy} · Tipo: ${dispatchKind}`;
-
-  try {
-    await setDoc(doc(db, 'delivery_notes', noteId), {
+  const fingerprint = await createWorkflowFingerprint({
+    input: clean,
+    orderId: order.id,
+    clientId: client?.id ?? '',
+    activeLines,
+  });
+  const parentData = {
       ownerId,
       code: clean.code,
       orderId: order.id,
@@ -1595,29 +1876,22 @@ export async function createDeliveryNoteWithItems(
       cancellationReason: '',
       auditTrail: [auditEntry],
       isTestData: false,
+      isComplete: false,
+      creationFingerprint: fingerprint,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, notePath);
-  }
-
-  // Write immutable delivery_note_items in chunks of 2 to respect Firestore's 20 rule-read batch limit
-  try {
-    for (let i = 0; i < activeLines.length; i += 2) {
-      const chunk = activeLines.slice(i, i + 2);
-      const batch = writeBatch(db);
-      for (const line of chunk) {
-        const itemId = generateSafeDocId('gri');
-        const cumulative =
-          Math.round((line.previouslyDispatchedQty + line.dispatchedQty) * 100) /
-          100;
-        const differenceFromOrdered =
-          Math.round((cumulative - line.orderedQty) * 100) / 100;
-        const differenceFromProduced =
-          Math.round((cumulative - line.producedQty) * 100) / 100;
-
-        batch.set(doc(db, 'delivery_note_items', itemId), {
+  };
+  const children = activeLines.map((line, index) => {
+    const cumulative =
+      Math.round((line.previouslyDispatchedQty + line.dispatchedQty) * 100) /
+      100;
+    const differenceFromOrdered =
+      Math.round((cumulative - line.orderedQty) * 100) / 100;
+    const differenceFromProduced =
+      Math.round((cumulative - line.producedQty) * 100) / 100;
+    return {
+      id: createWorkflowChildId('gri', noteId, index),
+      data: {
           ownerId,
           noteId,
           orderId: order.id,
@@ -1641,13 +1915,20 @@ export async function createDeliveryNoteWithItems(
           isTestData: false,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'delivery_note_items');
-  }
+      },
+    };
+  });
+
+  await createParentWithChildrenResumable({
+    ownerId,
+    parentCollection: 'delivery_notes',
+    parentId: noteId,
+    parentField: 'noteId',
+    parentData,
+    childCollection: 'delivery_note_items',
+    children,
+    fingerprint,
+  });
 
   return noteId;
 }
@@ -2586,7 +2867,8 @@ function buildSafeDeliveryRuleDiagnostics(
 
 export function subscribeDeliveries(
   ownerId: string,
-  onData: (deliveries: DeliveryRecord[]) => void
+  onData: (deliveries: DeliveryRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'deliveries';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -2673,14 +2955,15 @@ export function subscribeDeliveries(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
 
 export function subscribeDeliveryItems(
   ownerId: string,
-  onData: (items: DeliveryItemRecord[]) => void
+  onData: (items: DeliveryItemRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'delivery_items';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -2728,7 +3011,7 @@ export function subscribeDeliveryItems(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
@@ -3763,7 +4046,8 @@ export {computeDashboardConferenceMetrics, computeDashboardDeliveryMetrics};
 
 export function subscribeDeliveryConferences(
   ownerId: string,
-  onData: (conferences: DeliveryConferenceRecord[]) => void
+  onData: (conferences: DeliveryConferenceRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'delivery_conferences';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -3826,14 +4110,15 @@ export function subscribeDeliveryConferences(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
 
 export function subscribeDeliveryConferenceItems(
   ownerId: string,
-  onData: (items: DeliveryConferenceItemRecord[]) => void
+  onData: (items: DeliveryConferenceItemRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'delivery_conference_items';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -3882,14 +4167,15 @@ export function subscribeDeliveryConferenceItems(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
 
 export function subscribeReturns(
   ownerId: string,
-  onData: (returns: ReturnRecord[]) => void
+  onData: (returns: ReturnRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'returns';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -3942,14 +4228,15 @@ export function subscribeReturns(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
 
 export function subscribeReturnItems(
   ownerId: string,
-  onData: (items: ReturnItemRecord[]) => void
+  onData: (items: ReturnItemRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'return_items';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -3986,7 +4273,7 @@ export function subscribeReturnItems(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
@@ -5017,7 +5304,8 @@ function mapBakerySettingsDoc(
 
 export function subscribeBakerySettings(
   ownerId: string,
-  onData: (settings: BakerySettingsRecord | null) => void
+  onData: (settings: BakerySettingsRecord | null) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'bakery_settings';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -5038,7 +5326,7 @@ export function subscribeBakerySettings(
       );
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
@@ -5110,7 +5398,8 @@ export async function saveBakerySettings(
 
 export function subscribeRouteConfigs(
   ownerId: string,
-  onData: (routes: RouteConfigRecord[]) => void
+  onData: (routes: RouteConfigRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'route_configs';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -5139,7 +5428,7 @@ export function subscribeRouteConfigs(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }
@@ -5243,7 +5532,8 @@ export async function importMissingRoutesFromClients(
 
 export function subscribeOperatorProfiles(
   ownerId: string,
-  onData: (profiles: OperatorProfileRecord[]) => void
+  onData: (profiles: OperatorProfileRecord[]) => void,
+  onError: ListenerErrorHandler
 ): Unsubscribe {
   const path = 'operator_profiles';
   const q = query(collection(db, path), where('ownerId', '==', ownerId));
@@ -5285,7 +5575,7 @@ export function subscribeOperatorProfiles(
       onData(rows);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      notifyListenerError(error, path, onError);
     }
   );
 }

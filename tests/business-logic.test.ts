@@ -21,7 +21,11 @@ import {
   ReturnRecord,
   RouteConfigRecord,
 } from '../src/types/bakery';
-import {computePendingQty, evaluateDeliveryOutcome} from '../src/utils/delivery';
+import {
+  computeDashboardDeliveryMetrics,
+  computePendingQty,
+  evaluateDeliveryOutcome,
+} from '../src/utils/delivery';
 import {
   buildOperationalReportCsv,
   buildOperationalReportDataset,
@@ -455,6 +459,66 @@ describe('PÃO EM ORDEM — Regras de Negócio e Fluxo Operacional', () => {
       expect(dataset.summary.totalDeliveredQty).toBe(100);
       expect(dataset.summary.totalReturnedQty).toBe(10);
       expect(dataset.summary.netBillableValueCVE).toBe(1350); // (100 - 10) * 15
+    });
+
+    it('inclui entregas de viagens interrompidas uma vez e soma só a entrega da viagem substituta', () => {
+      const interrupted = {
+        ...deliveries[0],
+        id: 'dist_interrupted',
+        status: 'distribuicao_interrompida' as const,
+        totalDeliveredQty: 4,
+        totalPendingQty: 6,
+      };
+      const replacement = {
+        ...deliveries[0],
+        id: 'dist_replacement',
+        code: 'DIST-2026-102',
+        totalDeliveredQty: 6,
+      };
+      const tripItems = [
+        {
+          ...deliveryItems[0],
+          id: 'di_interrupted',
+          deliveryId: interrupted.id,
+          deliveredQty: 4,
+          pendingQty: 6,
+        },
+        {
+          ...deliveryItems[0],
+          id: 'di_replacement',
+          deliveryId: replacement.id,
+          deliveredQty: 6,
+          pendingQty: 0,
+        },
+      ];
+
+      const deliveryMetrics = computeDashboardDeliveryMetrics(
+        deliveryNotes,
+        deliveryNoteItems,
+        [interrupted, replacement],
+        tripItems
+      );
+      expect(deliveryMetrics.totalDeliveredQty).toBe(10);
+
+      const dataset = buildOperationalReportDataset({
+        clients,
+        products,
+        orders,
+        orderItems,
+        productionSheets,
+        productionItems,
+        deliveryNotes,
+        deliveryNoteItems,
+        deliveries: [interrupted, replacement],
+        deliveryItems: tripItems,
+        conferences,
+        conferenceItems,
+        returns: [],
+        returnItems: [],
+        filter: createDefaultReportFilter(),
+      });
+      expect(dataset.summary.totalDeliveredQty).toBe(10);
+      expect(dataset.summary.interruptedDeliveriesCount).toBe(1);
     });
 
     it('gera CSV Primavera com UTF-8 BOM, referências Primavera e presets de datas', () => {

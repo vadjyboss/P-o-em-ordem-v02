@@ -16,7 +16,7 @@ Complementarmente, a aplicação suporta a cadeia completa em 8 módulos:
 2. **Clientes & Produtos** (`src/components/ClientsView.tsx`, `src/components/ProductsView.tsx`) — cadastros com código interno, NIF (9 dígitos), rotas e referência Primavera (`primaveraRef`).
 3. **Encomendas** (`src/components/OrdersView.tsx`) — criação em rascunho/pendente, validação de horários de corte e máquina de estados controlada (`rascunho → pendente → confirmada → em_producao → pronta_expedicao → em_distribuicao → entregue / entregue_com_divergencia`).
 4. **Produção** (`src/components/ProductionView.tsx`) — folhas diárias por turno (`manha` / `tarde`), contagem em lote e cálculo de desvios face ao planeado.
-5. **Expedição (Guias de Remessa)** (`src/components/DeliveryNotesView.tsx`) — emissão atómica de guias e linhas a partir de encomendas prontas, com anulação/retificação auditada.
+5. **Expedição (Guias de Remessa)** (`src/components/DeliveryNotesView.tsx`) — emissão retomável e idempotente de guias e linhas a partir de encomendas prontas; o cabeçalho só fica visível depois de todas as linhas serem persistidas, com anulação/retificação auditada.
 6. **Distribuição e Entregas** (`src/components/DistributionsView.tsx`, `src/components/distributions/DeliveryDetailView.tsx`) — confirmação de saída, registo parcial ou conclusão de entrega (`entregue` / `entregue_com_divergencia`), recebedor e trilha de auditoria.
 7. **Conferências & Devoluções** (`src/components/ConferencesView.tsx`, `src/components/conferences/*`) — conferência física pós-entrega sem confundir quantidade pendente com devolução, além de registo e retificação auditada de devoluções.
 8. **Relatórios, Exportação Primavera & Configurações** (`src/components/ReportsView.tsx`, `src/components/SettingsView.tsx`) — volume líquido faturável em CVE por referência Primavera (CSV com UTF-8 BOM), rotas configuradas, perfis operacionais e regras de horário de corte.
@@ -31,7 +31,7 @@ src/
 ├── firebase.ts                 # Inicialização Firebase App, Auth, Firestore (named DB) e ErrorBoundary
 ├── context/AuthContext.tsx     # Autenticação Google (email verificado obrigatório)
 ├── data/capeVerdeSeed.ts       # Dados de demonstração (Cabo Verde) isolados por flag isTestData
-├── services/firestoreService.ts# Camada de acesso Firestore, lotes atómicos e validações
+├── services/firestoreService.ts# Camada de acesso Firestore, gravações atómicas/retomáveis e validações
 ├── types/bakery.ts             # Tipos TypeScript e constantes de estado de todos os módulos
 ├── utils/                      # Lógica pura de negócio (production, dispatch, delivery, conference, reports, settings, validation)
 └── components/                 # Interfaces modulares em React + Tailwind CSS
@@ -84,6 +84,14 @@ Suítes individuais disponíveis via `tsx`:
 - `npx tsx stage7.reports.test.ts` (6 testes Stage 7)
 - `npx tsx stage8.settings.test.ts` (6 testes Stage 8)
 
+Teste de regras Firestore com emulador (separado da suíte unitária):
+
+```bash
+npm run test:firestore-emulator
+```
+
+O comando inicia o emulador Firestore, executa `firestore.rules.emulator.test.ts` e termina-o. Requer Node.js, Java JDK 11+ e acesso à rede para o `npx` obter Firebase CLI/Emulator na primeira execução. Os testes unitários (`npm test`) não iniciam nem exigem o emulador.
+
 ---
 
 ## Equipa
@@ -99,7 +107,7 @@ Suítes individuais disponíveis via `tsx`:
 ## Limitações Conhecidas e Próximos Passos
 
 1. **Modelo de acesso atual:** isolado por conta autenticada (`ownerId == request.auth.uid`); o acesso multi-utilizador por equipa/papel (`RBAC` real entre gestor, produção, expedição e distribuidor) está planeado como próxima fase após estabilização do fluxo operacional.
-2. **Testes com Emulador Firestore:** `firestore.rules.emulator.test.ts` requer Java (JRE/JDK) instalado no ambiente para executar o Firestore Emulator local.
+2. **Testes com Emulador Firestore:** execute `npm run test:firestore-emulator`; requer Java JDK 11+ e rede para obter Firebase CLI/Emulator na primeira execução.
 3. **Hardening pré-produção:** aplicar restrições de HTTP Referrer à chave web na Google Cloud Console e ativar Firebase App Check antes do piloto em padaria real.
 
 ---

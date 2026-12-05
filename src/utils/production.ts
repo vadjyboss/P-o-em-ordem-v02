@@ -12,6 +12,7 @@ import {
   ProductionStatus,
   ProductionVarianceKind,
 } from '../types/bakery';
+import {escapeCsvCell} from './csv';
 
 export interface ConsolidationFilter {
   productionDate: string;
@@ -270,14 +271,6 @@ export function computeDashboardProductionMetrics(
     recordedItemsCount,
     totalItemsInSheets: effectiveItems.length,
   };
-}
-
-function escapeCsvCell(value: string | number): string {
-  const str = String(value ?? '');
-  if (str.includes(';') || str.includes('"') || str.includes('\n')) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
 }
 
 export function buildProductionSheetCsv(

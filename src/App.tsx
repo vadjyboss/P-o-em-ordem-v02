@@ -153,16 +153,12 @@ function BakeryWorkspace() {
   >([]);
 
   const [dataLoading, setDataLoading] = useState(true);
+  const [dataLoadAttempt, setDataLoadAttempt] = useState(0);
+  const [dataError, setDataError] = useState<Error | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [clientModalOpen, setClientModalOpen] = useState(false);
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [asyncError, setAsyncError] = useState<Error | null>(null);
-
-  if (asyncError) {
-    throw asyncError;
-  }
-
   const pushToast = useCallback((type: 'success' | 'error', text: string) => {
     const id = crypto.randomUUID();
     setToasts((prev) => [...prev, {id, type, text}]);
@@ -194,11 +190,13 @@ function BakeryWorkspace() {
       setBakerySettings(null);
       setRouteConfigs([]);
       setOperatorProfiles([]);
+      setDataError(null);
       setDataLoading(false);
       return;
     }
 
     let cancelled = false;
+    setDataError(null);
     setDataLoading(true);
 
     let unsubClients: (() => void) | undefined;
@@ -248,6 +246,12 @@ function BakeryWorkspace() {
         let loadedRouteConfigs = false;
         let loadedOperatorProfiles = false;
 
+        const onListenerError = (error: Error) => {
+          if (cancelled) return;
+          setDataError(error);
+          setDataLoading(false);
+        };
+
         const checkDone = () => {
           if (
             loadedClients &&
@@ -272,103 +276,155 @@ function BakeryWorkspace() {
           }
         };
 
-        unsubClients = subscribeClients(user.uid, (rows) => {
-          setClients(rows);
-          loadedClients = true;
-          checkDone();
-        });
-        unsubProducts = subscribeProducts(user.uid, (rows) => {
-          setProducts(rows);
-          loadedProducts = true;
-          checkDone();
-        });
-        unsubOrders = subscribeOrders(user.uid, (rows) => {
-          setOrders(rows);
-          loadedOrders = true;
-          checkDone();
-        });
-        unsubOrderItems = subscribeOrderItems(user.uid, (rows) => {
-          setOrderItems(rows);
-          loadedItems = true;
-          checkDone();
-        });
+        unsubClients = subscribeClients(
+          user.uid,
+          (rows) => {
+            setClients(rows);
+            loadedClients = true;
+            checkDone();
+          },
+          onListenerError
+        );
+        unsubProducts = subscribeProducts(
+          user.uid,
+          (rows) => {
+            setProducts(rows);
+            loadedProducts = true;
+            checkDone();
+          },
+          onListenerError
+        );
+        unsubOrders = subscribeOrders(
+          user.uid,
+          (rows) => {
+            setOrders(rows);
+            loadedOrders = true;
+            checkDone();
+          },
+          onListenerError
+        );
+        unsubOrderItems = subscribeOrderItems(
+          user.uid,
+          (rows) => {
+            setOrderItems(rows);
+            loadedItems = true;
+            checkDone();
+          },
+          onListenerError
+        );
         unsubProductionSheets = subscribeProductionSheets(user.uid, (rows) => {
           setProductionSheets(rows);
           loadedSheets = true;
           checkDone();
-        });
-        unsubProductionItems = subscribeProductionItems(user.uid, (rows) => {
-          setProductionItems(rows);
-          loadedProdItems = true;
-          checkDone();
-        });
-        unsubDeliveryNotes = subscribeDeliveryNotes(user.uid, (rows) => {
-          setDeliveryNotes(rows);
-          loadedNotes = true;
-          checkDone();
-        });
+        }, onListenerError);
+        unsubProductionItems = subscribeProductionItems(
+          user.uid,
+          (rows) => {
+            setProductionItems(rows);
+            loadedProdItems = true;
+            checkDone();
+          },
+          onListenerError
+        );
+        unsubDeliveryNotes = subscribeDeliveryNotes(
+          user.uid,
+          (rows) => {
+            setDeliveryNotes(rows);
+            loadedNotes = true;
+            checkDone();
+          },
+          onListenerError
+        );
         unsubDeliveryNoteItems = subscribeDeliveryNoteItems(
           user.uid,
           (rows) => {
             setDeliveryNoteItems(rows);
             loadedNoteItems = true;
             checkDone();
-          }
+          },
+          onListenerError
         );
-        unsubDeliveries = subscribeDeliveries(user.uid, (rows) => {
-          setDeliveries(rows);
-          loadedDeliveries = true;
-          checkDone();
-        });
-        unsubDeliveryItems = subscribeDeliveryItems(user.uid, (rows) => {
-          setDeliveryItems(rows);
-          loadedDeliveryItems = true;
-          checkDone();
-        });
-        unsubConferences = subscribeDeliveryConferences(user.uid, (rows) => {
-          setConferences(rows);
-          loadedConferences = true;
-          checkDone();
-        });
+        unsubDeliveries = subscribeDeliveries(
+          user.uid,
+          (rows) => {
+            setDeliveries(rows);
+            loadedDeliveries = true;
+            checkDone();
+          },
+          onListenerError
+        );
+        unsubDeliveryItems = subscribeDeliveryItems(
+          user.uid,
+          (rows) => {
+            setDeliveryItems(rows);
+            loadedDeliveryItems = true;
+            checkDone();
+          },
+          onListenerError
+        );
+        unsubConferences = subscribeDeliveryConferences(
+          user.uid,
+          (rows) => {
+            setConferences(rows);
+            loadedConferences = true;
+            checkDone();
+          },
+          onListenerError
+        );
         unsubConferenceItems = subscribeDeliveryConferenceItems(
           user.uid,
           (rows) => {
             setConferenceItems(rows);
             loadedConferenceItems = true;
             checkDone();
-          }
+          },
+          onListenerError
         );
-        unsubReturns = subscribeReturns(user.uid, (rows) => {
-          setReturns(rows);
-          loadedReturns = true;
-          checkDone();
-        });
-        unsubReturnItems = subscribeReturnItems(user.uid, (rows) => {
-          setReturnItems(rows);
-          loadedReturnItems = true;
-          checkDone();
-        });
+        unsubReturns = subscribeReturns(
+          user.uid,
+          (rows) => {
+            setReturns(rows);
+            loadedReturns = true;
+            checkDone();
+          },
+          onListenerError
+        );
+        unsubReturnItems = subscribeReturnItems(
+          user.uid,
+          (rows) => {
+            setReturnItems(rows);
+            loadedReturnItems = true;
+            checkDone();
+          },
+          onListenerError
+        );
         unsubBakerySettings = subscribeBakerySettings(user.uid, (docData) => {
           setBakerySettings(docData);
           loadedSettings = true;
           checkDone();
-        });
-        unsubRouteConfigs = subscribeRouteConfigs(user.uid, (rows) => {
-          setRouteConfigs(rows);
-          loadedRouteConfigs = true;
-          checkDone();
-        });
+        }, onListenerError);
+        unsubRouteConfigs = subscribeRouteConfigs(
+          user.uid,
+          (rows) => {
+            setRouteConfigs(rows);
+            loadedRouteConfigs = true;
+            checkDone();
+          },
+          onListenerError
+        );
         unsubOperatorProfiles = subscribeOperatorProfiles(
           user.uid,
           (rows) => {
             setOperatorProfiles(rows);
             loadedOperatorProfiles = true;
             checkDone();
-          }
+          },
+          onListenerError
         );
       } catch (err) {
         if (!cancelled) {
-          setAsyncError(err instanceof Error ? err : new Error(String(err)));
+          setDataError(err instanceof Error ? err : new Error(String(err)));
+          setDataLoading(false);
         }
       }
     };
@@ -395,7 +451,7 @@ function BakeryWorkspace() {
       unsubRouteConfigs?.();
       unsubOperatorProfiles?.();
     };
-  }, [authReady, user, pushToast]);
+  }, [authReady, user, pushToast, dataLoadAttempt]);
 
   if (!authReady) {
     return (
@@ -407,6 +463,33 @@ function BakeryWorkspace() {
 
   if (!user) {
     return <LoginScreen />;
+  }
+
+  if (dataError) {
+    return (
+      <div className="min-h-screen bg-[#F9F7F4] flex items-center justify-center p-6">
+        <section
+          className="w-full max-w-xl rounded-2xl border border-[#E5DFD5] bg-white p-6 shadow-sm"
+          role="alert"
+        >
+          <h1 className="font-display text-lg font-semibold text-[#231A14]">
+            Não foi possível carregar os dados
+          </h1>
+          <p className="mt-2 text-sm text-[#6A5B50]">{dataError.message}</p>
+          <button
+            type="button"
+            className="mt-5 min-h-[40px] rounded-lg bg-[#9A4D16] px-4 py-2 text-sm font-semibold text-white hover:bg-[#7D3D11]"
+            onClick={() => {
+              setDataError(null);
+              setDataLoading(true);
+              setDataLoadAttempt((attempt) => attempt + 1);
+            }}
+          >
+            Tentar novamente
+          </button>
+        </section>
+      </div>
+    );
   }
 
   const handleResetDemoData = async () => {

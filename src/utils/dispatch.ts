@@ -14,6 +14,7 @@ import {
   ProductionItemRecord,
   ProductionSheetRecord,
 } from '../types/bakery';
+import {escapeCsvCell} from './csv';
 import {formatProductionQty} from './production';
 import {normalizeProductionQty} from './validation';
 
@@ -368,13 +369,7 @@ export function buildDeliveryNoteCsv(
   items: DeliveryNoteItemRecord[],
   createdLabel: string
 ): string {
-  const escape = (val: string | number) => {
-    const str = String(val ?? '');
-    if (str.includes(';') || str.includes('"') || str.includes('\n')) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
+  const escape = escapeCsvCell;
 
   const lines: string[] = [
     ['DOCUMENTO OPERACIONAL INTERNO — PADARIA PALÁCIO DO PÃO'].map(escape).join(';'),

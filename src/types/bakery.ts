@@ -162,6 +162,10 @@ export interface OrderRecord {
   hasDivergence: boolean;
   divergenceNote: string;
   isTestData: boolean;
+  isComplete?: boolean;
+  creationFingerprint?: string;
+  pendingEditFingerprint?: string;
+  lastEditFingerprint?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -275,6 +279,8 @@ export interface ProductionSheetRecord {
   notes: string;
   lastUpdatedBy: string;
   isTestData: boolean;
+  isComplete?: boolean;
+  creationFingerprint?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -408,6 +414,8 @@ export interface DeliveryNoteRecord {
   cancellationReason: string;
   auditTrail: string[];
   isTestData: boolean;
+  isComplete?: boolean;
+  creationFingerprint?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

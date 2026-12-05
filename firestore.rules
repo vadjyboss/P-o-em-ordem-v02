@@ -127,7 +127,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'code', 'clientId', 'clientName', 'route', 'orderDate',
           'status', 'hasDivergence', 'divergenceNote', 'isTestData', 'createdAt', 'updatedAt',
-          'shift', 'notes', 'totalAmount', 'itemCount', 'clientCode', 'clientZone'
+          'shift', 'notes', 'totalAmount', 'itemCount', 'clientCode', 'clientZone',
+          'pendingEditFingerprint', 'lastEditFingerprint',
+          'isComplete', 'creationFingerprint'
         ])
         && data.ownerId is string
         && isValidId(data.ownerId)
@@ -161,6 +163,10 @@ service cloud.firestore {
         && (!('itemCount' in data) || (data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 500))
         && (!('clientCode' in data) || (data.clientCode is string && data.clientCode.size() <= 32))
         && (!('clientZone' in data) || (data.clientZone is string && data.clientZone.size() <= 60))
+        && (!('isComplete' in data) || data.isComplete is bool)
+        && (!('creationFingerprint' in data) || (data.creationFingerprint is string && data.creationFingerprint.size() == 64))
+        && (!('pendingEditFingerprint' in data) || (data.pendingEditFingerprint is string && (data.pendingEditFingerprint.size() == 0 || data.pendingEditFingerprint.size() == 64)))
+        && (!('lastEditFingerprint' in data) || (data.lastEditFingerprint is string && data.lastEditFingerprint.size() == 64))
         && data.isTestData is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -241,7 +247,7 @@ service cloud.firestore {
           'responsibleName', 'sourceOrderIds', 'sourceOrderCodes', 'sourceOrderCount',
           'itemCount', 'recordedCount', 'totalOrderedQty', 'totalPlannedQty',
           'totalProducedQty', 'status', 'hasDivergence', 'notes', 'lastUpdatedBy',
-          'isTestData', 'createdAt', 'updatedAt'
+          'isTestData', 'createdAt', 'updatedAt', 'isComplete', 'creationFingerprint'
         ])
         && data.ownerId is string
         && isValidId(data.ownerId)
@@ -292,6 +298,8 @@ service cloud.firestore {
         && data.notes.size() <= 500
         && data.lastUpdatedBy is string
         && data.lastUpdatedBy.size() <= 120
+        && (!('isComplete' in data) || data.isComplete is bool)
+        && (!('creationFingerprint' in data) || (data.creationFingerprint is string && data.creationFingerprint.size() == 64))
         && data.isTestData is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -388,7 +396,7 @@ service cloud.firestore {
           'divergenceSummary', 'itemCount', 'totalOrderedQty', 'totalProducedQty', 'totalDispatchedQty',
           'notes', 'rectifiesNoteId', 'rectifiesNoteCode',
           'cancelledBy', 'cancelledAtIso', 'cancellationReason', 'auditTrail',
-          'isTestData', 'createdAt', 'updatedAt'
+          'isTestData', 'createdAt', 'updatedAt', 'isComplete', 'creationFingerprint'
         ])
         && data.ownerId is string
         && isValidId(data.ownerId)
@@ -473,6 +481,8 @@ service cloud.firestore {
         && data.auditTrail.size() >= 1
         && data.auditTrail.size() <= 20
         && data.auditTrail[0] is string
+        && (!('isComplete' in data) || data.isComplete is bool)
+        && (!('creationFingerprint' in data) || (data.creationFingerprint is string && data.creationFingerprint.size() == 64))
         && data.isTestData is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -1480,6 +1490,7 @@ service cloud.firestore {
           // Action 1: Edit draft order before confirmation
           (
             isEditableOrderStatus(existing().status)
+            && incoming().get('pendingEditFingerprint', '') == existing().get('pendingEditFingerprint', '')
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'clientId', 'clientCode', 'clientName', 'clientZone', 'route',
               'orderDate', 'shift', 'notes', 'totalAmount', 'itemCount',
@@ -1487,9 +1498,48 @@ service cloud.firestore {
             ])
           )
           // Action 2: Operational state transition (and optional divergence note)
-          || incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'hasDivergence', 'divergenceNote', 'updatedAt'
-          ])
+          || (
+            isEditableOrderStatus(existing().status)
+            && incoming().status == existing().status
+            && incoming().get('pendingEditFingerprint', '').size() == 64
+            && (
+              existing().get('pendingEditFingerprint', '') == ''
+              || existing().get('pendingEditFingerprint', '') == incoming().get('pendingEditFingerprint', '')
+            )
+            && incoming().get('creationFingerprint', '') == existing().get('creationFingerprint', '')
+            && incoming().get('isComplete', true) == existing().get('isComplete', true)
+            && incoming().get('lastEditFingerprint', '') == existing().get('lastEditFingerprint', '')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'pendingEditFingerprint', 'updatedAt'
+            ])
+          )
+          // Action 3: Complete a recoverable draft edit.
+          || (
+            existing().get('pendingEditFingerprint', '').size() == 64
+            && incoming().get('pendingEditFingerprint', '') == ''
+            && incoming().get('lastEditFingerprint', '') == existing().get('pendingEditFingerprint', '')
+            && incoming().get('creationFingerprint', '') == existing().get('creationFingerprint', '')
+            && incoming().get('isComplete', true) == existing().get('isComplete', true)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'clientId', 'clientCode', 'clientName', 'clientZone', 'route',
+              'orderDate', 'shift', 'notes', 'totalAmount', 'itemCount',
+              'status', 'pendingEditFingerprint', 'lastEditFingerprint', 'updatedAt'
+            ])
+          )
+          // Action 4: Operational state transition (and optional divergence note)
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'hasDivergence', 'divergenceNote', 'updatedAt'
+            ])
+          )
+          // Action 5: Make a fully persisted resumable create visible.
+          || (
+            existing().get('isComplete', true) == false
+            && incoming().get('isComplete', true) == true
+            && incoming().get('creationFingerprint', '') == existing().get('creationFingerprint', '')
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isComplete', 'updatedAt'])
+          )
         );
 
       allow delete: if isEmailVerified()
@@ -1580,15 +1630,27 @@ service cloud.firestore {
         && incoming().isTestData == existing().isTestData
         && incoming().updatedAt == request.time
         && (!(incoming().status in ['concluida', 'com_divergencia']) || incoming().recordedCount == incoming().itemCount)
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'responsibleName', 'recordedCount', 'totalPlannedQty', 'totalProducedQty',
-          'status', 'hasDivergence', 'notes', 'lastUpdatedBy', 'updatedAt'
-        ]);
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'responsibleName', 'recordedCount', 'totalPlannedQty', 'totalProducedQty',
+            'status', 'hasDivergence', 'notes', 'lastUpdatedBy', 'updatedAt'
+          ])
+          || (
+            existing().get('isComplete', true) == false
+            && incoming().get('isComplete', true) == true
+            && incoming().get('creationFingerprint', '') == existing().get('creationFingerprint', '')
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isComplete', 'updatedAt'])
+          )
+        );
 
       allow delete: if isEmailVerified()
         && isValidId(sheetId)
         && existing().ownerId == request.auth.uid
-        && !isTerminalProductionStatus(existing().status);
+        && (
+          existing().isTestData == true
+          || !isTerminalProductionStatus(existing().status)
+        );
     }
 
     match /production_items/{itemId} {
@@ -1644,8 +1706,11 @@ service cloud.firestore {
       allow delete: if isEmailVerified()
         && isValidId(itemId)
         && existing().ownerId == request.auth.uid
-        && !isTerminalProductionStatus(
-          get(/databases/$(database)/documents/production_sheets/$(existing().sheetId)).data.status
+        && (
+          existing().isTestData == true
+          || !isTerminalProductionStatus(
+            get(/databases/$(database)/documents/production_sheets/$(existing().sheetId)).data.status
+          )
         );
     }
 
@@ -1677,12 +1742,6 @@ service cloud.firestore {
         && isValidId(noteId)
         && isValidDeliveryNote(incoming())
         && existing().ownerId == request.auth.uid
-        && existing().status == 'emitida'
-        && incoming().status in ['anulada', 'retificada']
-        && incoming().cancelledBy.size() >= 2
-        && incoming().cancelledAtIso.size() >= 10
-        && incoming().cancellationReason.size() >= 5
-        && incoming().auditTrail.size() > existing().auditTrail.size()
         && incoming().ownerId == existing().ownerId
         && incoming().code == existing().code
         && incoming().orderId == existing().orderId
@@ -1690,9 +1749,28 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().isTestData == existing().isTestData
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'cancelledBy', 'cancelledAtIso', 'cancellationReason', 'auditTrail', 'updatedAt'
-        ]);
+        && (
+          (
+            existing().status == 'emitida'
+            && incoming().status in ['anulada', 'retificada']
+            && incoming().cancelledBy.size() >= 2
+            && incoming().cancelledAtIso.size() >= 10
+            && incoming().cancellationReason.size() >= 5
+            && incoming().auditTrail.size() > existing().auditTrail.size()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'cancelledBy', 'cancelledAtIso', 'cancellationReason',
+              'auditTrail', 'updatedAt'
+            ])
+          )
+          || (
+            existing().status == 'emitida'
+            && existing().get('isComplete', true) == false
+            && incoming().get('isComplete', true) == true
+            && incoming().get('creationFingerprint', '') == existing().get('creationFingerprint', '')
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isComplete', 'updatedAt'])
+          )
+        );
 
       // Emitted operational guides cannot be deleted; only test reset may clear test records
       allow delete: if isEmailVerified()

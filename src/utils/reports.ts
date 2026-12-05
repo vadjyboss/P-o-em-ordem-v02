@@ -33,6 +33,7 @@ import {
   RoutePerformanceRow,
 } from '../types/bakery';
 import {buildOrderDispatchSummaries} from './dispatch';
+import {escapeCsvCell} from './csv';
 import {formatProductionQty} from './production';
 import {formatCurrencyCVE} from './validation';
 
@@ -279,17 +280,26 @@ export function buildOperationalReportDataset(params: {
     );
 
     const orderDeliveries = deliveriesByOrderId.get(order.id) ?? [];
-    const activeDeliveries = orderDeliveries.filter(
-      (d) => d.status !== 'distribuicao_interrompida'
-    );
-    const hasStage5Deliveries = activeDeliveries.length > 0;
+    const hasStage5Deliveries = orderDeliveries.length > 0;
 
     // Aggregate delivered/pending/returned per productId across non-interrupted deliveries
     const deliveredByProduct = new Map<string, number>();
     const pendingByProduct = new Map<string, number>();
     const returnedByProduct = new Map<string, number>();
 
-    for (const deliv of activeDeliveries) {
+    for (const deliv of orderDeliveries) {
+      if (deliv.status === 'distribuicao_interrompida') {
+        for (const item of deliveryItemsByDeliveryId.get(deliv.id) ?? []) {
+          deliveredByProduct.set(
+            item.productId,
+            round2(
+              (deliveredByProduct.get(item.productId) ?? 0) + item.deliveredQty
+            )
+          );
+        }
+        continue;
+      }
+
       const conf = confByDeliveryId.get(deliv.id);
       const isConfConfirmed =
         conf &&
@@ -1102,20 +1112,6 @@ export function buildOperationalReportDataset(params: {
     divergenceRows,
     availableRoutes,
   };
-}
-
-function escapeCsvCell(value: string | number): string {
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? String(value) : '0';
-  }
-  let safe = String(value ?? '');
-  if (/^[=+\-@]/.test(safe)) {
-    safe = `'${safe}`;
-  }
-  if (/[",;\n\r]/.test(safe)) {
-    return `"${safe.replace(/"/g, '""')}"`;
-  }
-  return safe;
 }
 
 function toCsvLines(

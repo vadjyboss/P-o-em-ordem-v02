@@ -294,7 +294,6 @@ export function computeDashboardDeliveryMetrics(
   const totalDeliveredQty =
     Math.round(
       deliveries
-        .filter((d) => d.status !== 'distribuicao_interrompida')
         .reduce((sum, d) => sum + d.totalDeliveredQty, 0) * 100
     ) / 100;
 
